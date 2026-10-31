@@ -514,7 +514,7 @@ class ServerVersionDisclosureCheck(BaseCheck):
                     "Configure your web server to suppress or genericise the Server header.\n"
                     "Apache: ServerTokens Prod\n"
                     "Nginx:  server_tokens off;\n"
-                    "IIS:    Remove-WebConfigurationProperty system.webServer/security/requestFiltering -name allowDoubleEscaping"
+                    "IIS:    Use URL Rewrite or custom response headers to remove Server."
                 ),
                 references=[
                     "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/01-Information_Gathering/02-Fingerprint_Web_Server",

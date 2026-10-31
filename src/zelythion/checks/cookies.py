@@ -36,7 +36,6 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Optional
 
 from zelythion import __version__
 from zelythion.checks.base import BaseCheck
@@ -73,9 +72,9 @@ class ParsedCookie:
     name: str
     secure: bool
     http_only: bool
-    same_site: Optional[str]  # "strict", "lax", "none", or None if absent
-    domain: Optional[str]
-    path: Optional[str]
+    same_site: str | None  # "strict", "lax", "none", or None if absent
+    domain: str | None
+    path: str | None
     has_expiry: bool  # True if Expires or Max-Age is present
 
 
@@ -94,7 +93,7 @@ def parse_set_cookie(raw: str) -> ParsedCookie:
     secure = "secure" in attrs_lower
     http_only = "httponly" in attrs_lower
 
-    same_site: Optional[str] = None
+    same_site: str | None = None
     if "samesite" in attrs_lower:
         ss_part = attrs_lower["samesite"]
         if "=" in ss_part:
@@ -102,12 +101,12 @@ def parse_set_cookie(raw: str) -> ParsedCookie:
         else:
             same_site = ""  # Present but no value — treat as misconfigured
 
-    domain: Optional[str] = None
+    domain: str | None = None
     if "domain" in attrs_lower:
         dp = attrs_lower["domain"]
         domain = dp.split("=", 1)[1].strip() if "=" in dp else None
 
-    path: Optional[str] = None
+    path: str | None = None
     if "path" in attrs_lower:
         pp = attrs_lower["path"]
         path = pp.split("=", 1)[1].strip() if "=" in pp else None
@@ -310,7 +309,6 @@ class WeakSameSiteCheck(BaseCheck):
                 # SameSite=None without Secure is actively misconfigured and
                 # modern browsers will reject this combination.
                 severity = Severity.high
-                observed = "SameSite=None (without Secure flag)"
                 issue = (
                     "SameSite=None requires the Secure flag. Without it, modern browsers "
                     "reject the cookie entirely, breaking functionality. This combination "
@@ -318,7 +316,6 @@ class WeakSameSiteCheck(BaseCheck):
                 )
             elif ss == "none":
                 severity = Severity.medium
-                observed = "SameSite=None"
                 issue = (
                     "SameSite=None disables all cross-site cookie restrictions, allowing "
                     "the cookie to be sent in cross-site requests. This weakens CSRF "
@@ -328,7 +325,6 @@ class WeakSameSiteCheck(BaseCheck):
             else:
                 # Absent or malformed SameSite
                 severity = Severity.low
-                observed = f"SameSite={ss!r}" if ss is not None else "(SameSite absent)"
                 issue = (
                     "The cookie has no SameSite attribute. Modern browsers default to "
                     "SameSite=Lax, but this is not guaranteed across all browsers and "
@@ -340,8 +336,7 @@ class WeakSameSiteCheck(BaseCheck):
                     check_id=self.check_id,
                     title=f"Cookie '{cookie.name}' has weak SameSite configuration",
                     description=(
-                        f"The cookie '{cookie.name}' has a SameSite misconfiguration: "
-                        f"{issue}"
+                        f"The cookie '{cookie.name}' has a SameSite misconfiguration: {issue}"
                     ),
                     severity=severity,
                     confidence=Confidence.confirmed,

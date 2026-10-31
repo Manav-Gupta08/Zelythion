@@ -37,7 +37,7 @@ class BaseCheck(ABC):
     description: str
 
     @abstractmethod
-    def run(self, response: "HttpResponse") -> list["Finding"]:
+    def run(self, response: HttpResponse) -> list[Finding]:
         """
         Execute this check against the given HTTP response.
 

@@ -15,8 +15,6 @@ No network requests are made.
 
 from __future__ import annotations
 
-import pytest
-
 from zelythion.checks.cookies import (
     MissingHttpOnlyFlagCheck,
     MissingSecureFlagCheck,
@@ -34,7 +32,6 @@ from zelythion.checks.headers import (
 )
 from zelythion.http_client import HttpResponse
 from zelythion.models import Confidence, Severity
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -154,9 +151,7 @@ class TestMissingXFrameOptions:
         assert self.check.run(resp) == []
 
     def test_no_finding_with_csp_frame_ancestors(self) -> None:
-        resp = _make_response(
-            headers={"content-security-policy": "frame-ancestors 'none'"}
-        )
+        resp = _make_response(headers={"content-security-policy": "frame-ancestors 'none'"})
         assert self.check.run(resp) == []
 
     def test_no_finding_on_404(self) -> None:
