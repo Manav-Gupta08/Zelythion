@@ -31,14 +31,14 @@ from __future__ import annotations
 import logging
 import urllib.parse
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import Callable, Optional
 
 from zelythion.config import ScanConfig
-from zelythion.errors import HttpClientError, ZelythionError
+from zelythion.errors import ZelythionError
 from zelythion.http_client import BoundedHttpClient, HttpResponse
-from zelythion.scope import ScopeSpec, ScopeValidator, ScopeError
+from zelythion.scope import ScopeError, ScopeSpec, ScopeValidator
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ class _LinkExtractor(HTMLParser):
         super().__init__()
         self._links: list[str] = []
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_dict = {k.lower(): v for k, v in attrs}
         href = attr_dict.get("href")
 
@@ -115,7 +115,8 @@ def extract_links(html: str, base_url: str) -> list[str]:
             # Strip fragment — fragments are client-side only.
             defragged = urllib.parse.urldefrag(absolute).url
             resolved.append(defragged)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Failed to resolve link %r from %s: %s", href, base_url, exc)
             continue
 
     return resolved
@@ -133,14 +134,16 @@ def normalize_url(url: str) -> str:
     try:
         parsed = urllib.parse.urlparse(url)
         path = parsed.path.rstrip("/") or "/"
-        normalized = urllib.parse.urlunparse((
-            parsed.scheme.lower(),
-            parsed.netloc.lower(),
-            path,
-            parsed.params,
-            parsed.query,
-            "",  # no fragment
-        ))
+        normalized = urllib.parse.urlunparse(
+            (
+                parsed.scheme.lower(),
+                parsed.netloc.lower(),
+                path,
+                parsed.params,
+                parsed.query,
+                "",  # no fragment
+            )
+        )
         return normalized
     except Exception:
         return url
@@ -200,7 +203,7 @@ class PassiveCrawler:
         config: ScanConfig,
         scope: ScopeSpec,
         client: BoundedHttpClient,
-        on_error: Optional[Callable[[str, Exception], None]] = None,
+        on_error: Callable[[str, Exception], None] | None = None,
     ) -> None:
         self._config = config
         self._scope = scope
@@ -208,7 +211,7 @@ class PassiveCrawler:
         self._validator = ScopeValidator()
         self._on_error = on_error or (lambda url, exc: None)
 
-    def crawl(self, start_url: str) -> "CrawlIterator":
+    def crawl(self, start_url: str) -> CrawlIterator:
         """
         Return an iterator that lazily crawls pages starting from start_url.
 
@@ -256,7 +259,7 @@ class CrawlIterator:
 
         self.summary = CrawlSummary()
 
-    def __iter__(self) -> "CrawlIterator":
+    def __iter__(self) -> CrawlIterator:
         return self
 
     def __next__(self) -> CrawlResult:
