@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from zelythion.config import ScanConfig, ScanProfile, OutputFormat
+from zelythion.config import OutputFormat, ScanConfig, ScanProfile
 
 
 class TestScanConfig:
@@ -61,7 +61,7 @@ class TestScanConfig:
     def test_config_is_immutable(self) -> None:
         cfg = ScanConfig(target="https://example.com")
         with pytest.raises(Exception):
-            cfg.target = "https://other.com"  # type: ignore[misc]
+            setattr(cfg, "target", "https://other.com")
 
     def test_json_format_config(self) -> None:
         cfg = ScanConfig(

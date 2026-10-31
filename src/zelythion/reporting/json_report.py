@@ -19,15 +19,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
-from zelythion import __version__
 from zelythion.models import (
-    Confidence,
-    DetectionMethod,
     Evidence,
     Finding,
-    FindingStatus,
     HttpEvidence,
     OWASPMapping,
     ScanResult,
@@ -162,7 +158,7 @@ def _serialise_finding(f: Finding) -> dict[str, Any]:
     }
 
 
-def _serialise_owasp(owasp: Optional[OWASPMapping]) -> Optional[dict[str, str]]:
+def _serialise_owasp(owasp: OWASPMapping | None) -> dict[str, str] | None:
     if owasp is None:
         return None
     return {
@@ -182,7 +178,7 @@ def _serialise_evidence(ev: Evidence) -> dict[str, Any]:
     }
 
 
-def _serialise_http_evidence(http: Optional[HttpEvidence]) -> Optional[dict[str, Any]]:
+def _serialise_http_evidence(http: HttpEvidence | None) -> dict[str, Any] | None:
     if http is None:
         return None
     return {
@@ -200,16 +196,17 @@ def _serialise_http_evidence(http: Optional[HttpEvidence]) -> Optional[dict[str,
 
 def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
     """Re-apply header redaction at serialisation time as a final safety net."""
-    from zelythion.http_client import SENSITIVE_REQUEST_HEADERS, SENSITIVE_RESPONSE_HEADERS, REDACTED_MARKER
+    from zelythion.http_client import (
+        REDACTED_MARKER,
+        SENSITIVE_REQUEST_HEADERS,
+        SENSITIVE_RESPONSE_HEADERS,
+    )
 
     sensitive = SENSITIVE_REQUEST_HEADERS | SENSITIVE_RESPONSE_HEADERS
-    return {
-        k: (REDACTED_MARKER if k.lower() in sensitive else v)
-        for k, v in headers.items()
-    }
+    return {k: (REDACTED_MARKER if k.lower() in sensitive else v) for k, v in headers.items()}
 
 
-def _fmt_dt(dt: Optional[datetime]) -> Optional[str]:
+def _fmt_dt(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")

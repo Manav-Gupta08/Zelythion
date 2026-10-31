@@ -21,8 +21,6 @@ import ipaddress
 import re
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import FrozenSet, Optional
-
 
 # ---------------------------------------------------------------------------
 # Exceptions
@@ -45,7 +43,7 @@ class SchemeError(ScopeError):
 # Constants
 # ---------------------------------------------------------------------------
 
-ALLOWED_SCHEMES: FrozenSet[str] = frozenset({"https", "http"})
+ALLOWED_SCHEMES: frozenset[str] = frozenset({"https", "http"})
 
 # Maximum permitted URL length. Prevents resource exhaustion from huge URLs.
 MAX_URL_LENGTH = 4096
@@ -69,9 +67,7 @@ BLOCKED_HOSTNAMES = frozenset(
 )
 
 # Regex for detecting IPv4-in-hostname tricks (e.g. 0x7f000001, 0177.0.0.1).
-_DECIMAL_IP_RE = re.compile(
-    r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$"
-)
+_DECIMAL_IP_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
 
 
 # ---------------------------------------------------------------------------
@@ -91,9 +87,9 @@ class ScopeSpec:
         allowed_schemes: Permitted URL schemes (defaults to https and http).
     """
 
-    allowed_hosts: FrozenSet[str] = field(default_factory=frozenset)
+    allowed_hosts: frozenset[str] = field(default_factory=frozenset)
     allow_subdomains: bool = False
-    allowed_schemes: FrozenSet[str] = field(default_factory=lambda: ALLOWED_SCHEMES)
+    allowed_schemes: frozenset[str] = field(default_factory=lambda: ALLOWED_SCHEMES)
 
     def is_host_in_scope(self, hostname: str) -> bool:
         """Return True if the hostname is within the configured scope."""
@@ -121,7 +117,7 @@ class ScopeValidator:
     discovered links, and form action URLs.
     """
 
-    def __init__(self, scope: Optional[ScopeSpec] = None) -> None:
+    def __init__(self, scope: ScopeSpec | None = None) -> None:
         self._scope = scope
 
     # ------------------------------------------------------------------
@@ -261,7 +257,7 @@ class ScopeValidator:
             )
 
         # Parse as IP address if it looks like one.
-        ip: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address] = None
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
         try:
             ip = ipaddress.ip_address(hostname)
         except ValueError:

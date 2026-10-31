@@ -6,20 +6,18 @@ from __future__ import annotations
 
 import pytest
 
-from zelythion.config import ScanConfig, ScanProfile, OutputFormat
-from zelythion.scope import ScopeValidator, ScopeSpec
+from zelythion import __version__
+from zelythion.config import ScanConfig, ScanProfile
 from zelythion.models import (
+    Confidence,
+    DetectionMethod,
     Evidence,
     Finding,
-    Confidence,
-    Severity,
-    DetectionMethod,
-    FindingStatus,
-    OWASPMapping,
     HttpEvidence,
+    OWASPMapping,
+    Severity,
 )
-from zelythion import __version__
-
+from zelythion.scope import ScopeSpec, ScopeValidator
 
 # ---------------------------------------------------------------------------
 # Config fixtures

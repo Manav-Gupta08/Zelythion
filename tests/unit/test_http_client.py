@@ -18,7 +18,7 @@ Tests verify:
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -30,14 +30,13 @@ from zelythion.errors import (
     ResponseSizeError,
     TooManyRedirectsError,
 )
-from zelythion.http_client import BoundedHttpClient, HttpResponse, redact_request_headers
+from zelythion.http_client import BoundedHttpClient, redact_request_headers
 from zelythion.scope import ScopeSpec, ScopeValidator
 from zelythion.utils import (
     is_sensitive_header,
     redact_body_excerpt,
     redact_url_query_params,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

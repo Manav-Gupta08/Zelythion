@@ -19,13 +19,12 @@ from __future__ import annotations
 import pytest
 
 from zelythion.scope import (
-    ScopeValidator,
-    ScopeSpec,
-    ScopeError,
     PrivateDestinationError,
     SchemeError,
+    ScopeError,
+    ScopeSpec,
+    ScopeValidator,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

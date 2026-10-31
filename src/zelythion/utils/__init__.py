@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import re
 import urllib.parse
-from typing import Optional
 
 from zelythion.http_client import (
     REDACTED_MARKER,
@@ -67,7 +66,9 @@ _SECRET_PATTERNS: list[re.Pattern[str]] = [
     # AWS access key patterns
     re.compile(r"\b(AKIA|ASIA|AROA)[A-Z0-9]{16}\b"),
     # Generic "password = something" patterns
-    re.compile(r'(?i)(password|passwd|secret|token|api[_\-]?key)\s*[=:]\s*["\']?[^\s"\'&<>]{6,}["\']?'),
+    re.compile(
+        r'(?i)(password|passwd|secret|token|api[_\-]?key)\s*[=:]\s*["\']?[^\s"\'&<>]{6,}["\']?'
+    ),
     # Basic auth in URLs
     re.compile(r"(https?://)([^:@/\s]+:[^@/\s]+@)"),
 ]
@@ -116,7 +117,7 @@ def redact_url_query_params(url: str) -> str:
 def redact_body_excerpt(
     text: str,
     max_length: int = 2048,
-    url: Optional[str] = None,
+    url: str | None = None,
 ) -> str:
     """
     Produce a safe excerpt from a response body for inclusion in evidence.

@@ -16,8 +16,7 @@ class ZelythionError(Exception):
 # Scope / destination errors (re-exported from scope.py for convenience)
 # ---------------------------------------------------------------------------
 
-from zelythion.scope import ScopeError, PrivateDestinationError, SchemeError  # noqa: E402, F401
-
+from zelythion.scope import PrivateDestinationError, SchemeError, ScopeError  # noqa: E402, F401
 
 # ---------------------------------------------------------------------------
 # HTTP / network errors

@@ -34,7 +34,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -127,7 +127,7 @@ class HttpResponse:
     def is_html(self) -> bool:
         return "text/html" in self.content_type
 
-    def header(self, name: str) -> Optional[str]:
+    def header(self, name: str) -> str | None:
         """Case-insensitive header lookup."""
         return self.headers.get(name.lower())
 
@@ -226,7 +226,7 @@ class BoundedHttpClient:
     # Context manager
     # ------------------------------------------------------------------
 
-    def __enter__(self) -> "BoundedHttpClient":
+    def __enter__(self) -> BoundedHttpClient:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -249,7 +249,7 @@ class BoundedHttpClient:
         self,
         url: str,
         *,
-        extra_headers: Optional[dict[str, str]] = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> HttpResponse:
         """
         Perform a scope-validated, bounded GET request.
@@ -353,17 +353,19 @@ class BoundedHttpClient:
             redirect_chain.append(current_url)
             logger.debug(
                 "Redirect hop %d: %s -> %s (HTTP %s)",
-                hops + 1, current_url, resolved, response.status_code,
+                hops + 1,
+                current_url,
+                resolved,
+                response.status_code,
             )
 
             # Scope-validate the redirect destination.
             try:
-                validated_redirect = self._validator.validate_url_in_scope(
-                    resolved, self._scope
-                )
+                validated_redirect = self._validator.validate_url_in_scope(resolved, self._scope)
             except Exception as exc:
                 raise RedirectOutOfScopeError(
-                    f"Redirect from {current_url!r} → {resolved!r} is outside authorized scope: {exc}"
+                    f"Redirect from {current_url!r} → {resolved!r} is outside "
+                    f"authorized scope: {exc}"
                 ) from exc
 
             logger.debug("Redirect %d: %s → %s", hops + 1, current_url, validated_redirect)

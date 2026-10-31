@@ -7,13 +7,12 @@ to catch misconfiguration early, before any network activity occurs.
 
 from __future__ import annotations
 
-from enum import Enum
-from typing import Optional
+from enum import StrEnum
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
-class ScanProfile(str, Enum):
+class ScanProfile(StrEnum):
     """Scan aggressiveness profile."""
 
     passive = "passive"
@@ -31,7 +30,7 @@ class ScanProfile(str, Enum):
     """
 
 
-class OutputFormat(str, Enum):
+class OutputFormat(StrEnum):
     """Report output format."""
 
     text = "text"
@@ -63,7 +62,7 @@ class ScanConfig(BaseModel):
         default=OutputFormat.text,
         description="Report output format.",
     )
-    output_file: Optional[str] = Field(
+    output_file: str | None = Field(
         default=None,
         description="Optional file path to write the report to.",
     )
@@ -164,7 +163,7 @@ class ScanConfig(BaseModel):
         return stripped
 
     @model_validator(mode="after")
-    def active_requires_acknowledgement(self) -> "ScanConfig":
+    def active_requires_acknowledgement(self) -> ScanConfig:
         """
         Warn when active profile is configured without TLS verification.
         This does not block the config but is validated here so that the
@@ -176,7 +175,7 @@ class ScanConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def connect_timeout_le_request_timeout(self) -> "ScanConfig":
+    def connect_timeout_le_request_timeout(self) -> ScanConfig:
         if self.connect_timeout > self.timeout:
             raise ValueError(
                 f"connect_timeout ({self.connect_timeout}s) must be ≤ timeout ({self.timeout}s)."

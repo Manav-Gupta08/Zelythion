@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -42,10 +42,10 @@ from zelythion.reporting.json_report import (
     generate_json_report_to_file,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 def _make_finding(
     check_id: str = "HDR-001",
@@ -72,7 +72,11 @@ def _make_finding(
             observed_value="(absent)",
             expected_value="present",
         ),
-        owasp=OWASPMapping(edition="2025", category_id="A02", category_name="Security Misconfiguration"),
+        owasp=OWASPMapping(
+            edition="2025",
+            category_id="A02",
+            category_name="Security Misconfiguration",
+        ),
         cwe_ids=[693],
         remediation="Fix it.",
         references=["https://example.com/ref"],
@@ -85,8 +89,8 @@ def _make_result(findings: list[Finding] | None = None) -> ScanResult:
         scanner_version=__version__,
         target="https://example.com/",
         scan_profile="passive",
-        started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
-        completed_at=datetime(2026, 1, 1, 12, 0, 5, tzinfo=timezone.utc),
+        started_at=datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC),
+        completed_at=datetime(2026, 1, 1, 12, 0, 5, tzinfo=UTC),
         findings=findings or [],
         stats=ScanStats(
             total_requests=1,
@@ -102,6 +106,7 @@ def _make_result(findings: list[Finding] | None = None) -> ScanResult:
 # Structure tests
 # ---------------------------------------------------------------------------
 
+
 class TestReportStructure:
     def test_report_is_valid_json(self) -> None:
         result = _make_result()
@@ -112,10 +117,23 @@ class TestReportStructure:
     def test_required_top_level_keys_present(self) -> None:
         result = _make_result()
         doc = json.loads(generate_json_report(result))
-        for key in ["schema_version", "scan_id", "scanner_version", "target",
-                    "scan_profile", "started_at", "completed_at", "duration_seconds",
-                    "timed_out", "cancelled", "stats", "summary", "findings",
-                    "errors", "coverage_limitations"]:
+        for key in [
+            "schema_version",
+            "scan_id",
+            "scanner_version",
+            "target",
+            "scan_profile",
+            "started_at",
+            "completed_at",
+            "duration_seconds",
+            "timed_out",
+            "cancelled",
+            "stats",
+            "summary",
+            "findings",
+            "errors",
+            "coverage_limitations",
+        ]:
             assert key in doc, f"Missing key: {key}"
 
     def test_schema_version_correct(self) -> None:
@@ -167,6 +185,7 @@ class TestReportStructure:
 # Empty scan
 # ---------------------------------------------------------------------------
 
+
 class TestEmptyScan:
     def test_empty_findings_list_present(self) -> None:
         doc = json.loads(generate_json_report(_make_result()))
@@ -182,14 +201,29 @@ class TestEmptyScan:
 # Finding serialisation
 # ---------------------------------------------------------------------------
 
+
 class TestFindingSerialisation:
     def test_finding_fields_present(self) -> None:
         doc = json.loads(generate_json_report(_make_result([_make_finding()])))
         f = doc["findings"][0]
-        for key in ["id", "check_id", "title", "description", "severity",
-                    "confidence", "status", "detection_method", "owasp",
-                    "cwe_ids", "affected_url", "evidence", "remediation",
-                    "references", "timestamp", "scanner_version"]:
+        for key in [
+            "id",
+            "check_id",
+            "title",
+            "description",
+            "severity",
+            "confidence",
+            "status",
+            "detection_method",
+            "owasp",
+            "cwe_ids",
+            "affected_url",
+            "evidence",
+            "remediation",
+            "references",
+            "timestamp",
+            "scanner_version",
+        ]:
             assert key in f, f"Missing finding key: {key}"
 
     def test_owasp_mapping_serialised(self) -> None:
@@ -212,6 +246,7 @@ class TestFindingSerialisation:
 # ---------------------------------------------------------------------------
 # Sorting
 # ---------------------------------------------------------------------------
+
 
 class TestFindingSorting:
     def test_sorted_most_severe_first(self) -> None:
@@ -243,13 +278,14 @@ class TestFindingSorting:
 # Redaction
 # ---------------------------------------------------------------------------
 
+
 class TestRedaction:
     def test_sensitive_query_param_redacted_in_target(self) -> None:
         result = ScanResult(
             scanner_version=__version__,
             target="https://example.com/?token=supersecret",
             scan_profile="passive",
-            started_at=datetime.now(tz=timezone.utc),
+            started_at=datetime.now(tz=UTC),
             stats=ScanStats(),
         )
         doc = json.loads(generate_json_report(result))
@@ -282,6 +318,7 @@ class TestRedaction:
 # ---------------------------------------------------------------------------
 # File writing
 # ---------------------------------------------------------------------------
+
 
 class TestFileWriting:
     def test_writes_valid_json_to_file(self) -> None:

@@ -19,19 +19,18 @@ Design principles:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
-from enum import Enum
-from typing import Any, Optional
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
-
 
 # ---------------------------------------------------------------------------
 # Enumerations
 # ---------------------------------------------------------------------------
 
 
-class Severity(str, Enum):
+class Severity(StrEnum):
     """
     Finding severity classification.
 
@@ -56,7 +55,7 @@ class Severity(str, Enum):
     """Observation, best-practice note, or informational finding without direct risk."""
 
 
-class Confidence(str, Enum):
+class Confidence(StrEnum):
     """
     Scanner confidence in the finding's accuracy.
 
@@ -90,7 +89,7 @@ class Confidence(str, Enum):
     """
 
 
-class FindingStatus(str, Enum):
+class FindingStatus(StrEnum):
     """Lifecycle status of a finding."""
 
     open = "open"
@@ -112,7 +111,7 @@ class FindingStatus(str, Enum):
     """Acknowledged but will not be remediated."""
 
 
-class DetectionMethod(str, Enum):
+class DetectionMethod(StrEnum):
     """How the finding was detected."""
 
     passive_header = "passive_header"
@@ -148,17 +147,17 @@ class HttpEvidence(BaseModel):
         default_factory=dict,
         description="Sanitized request headers (sensitive values redacted).",
     )
-    status_code: Optional[int] = Field(default=None, description="HTTP response status code.")
+    status_code: int | None = Field(default=None, description="HTTP response status code.")
     response_headers: dict[str, str] = Field(
         default_factory=dict,
         description="Sanitized response headers (sensitive values redacted).",
     )
-    response_excerpt: Optional[str] = Field(
+    response_excerpt: str | None = Field(
         default=None,
         max_length=2048,
         description="Short, relevant excerpt of the response body (sanitized).",
     )
-    response_time_ms: Optional[float] = Field(
+    response_time_ms: float | None = Field(
         default=None,
         description="Response time in milliseconds.",
     )
@@ -184,16 +183,18 @@ class Evidence(BaseModel):
         description="One-sentence summary of what the evidence shows.",
         max_length=500,
     )
-    http: Optional[HttpEvidence] = Field(
+    http: HttpEvidence | None = Field(
         default=None,
         description="HTTP request/response evidence (if applicable).",
     )
-    observed_value: Optional[str] = Field(
+    observed_value: str | None = Field(
         default=None,
         max_length=1024,
-        description="The specific observed value that triggered this finding (e.g., a header value).",
+        description=(
+            "The specific observed value that triggered this finding (e.g., a header value)."
+        ),
     )
-    expected_value: Optional[str] = Field(
+    expected_value: str | None = Field(
         default=None,
         max_length=1024,
         description="What a safe value or configuration would look like.",
@@ -269,7 +270,7 @@ class Finding(BaseModel):
     detection_method: DetectionMethod = Field(description="How this finding was detected.")
 
     # --- OWASP / CWE mapping ---
-    owasp: Optional[OWASPMapping] = Field(
+    owasp: OWASPMapping | None = Field(
         default=None,
         description="OWASP Top 10 mapping.",
     )
@@ -280,7 +281,7 @@ class Finding(BaseModel):
 
     # --- Location ---
     affected_url: str = Field(description="URL of the affected resource.")
-    affected_component: Optional[str] = Field(
+    affected_component: str | None = Field(
         default=None,
         description="Specific component affected (e.g., header name, cookie name).",
     )
@@ -300,13 +301,13 @@ class Finding(BaseModel):
 
     # --- Metadata ---
     timestamp: datetime = Field(
-        default_factory=lambda: datetime.now(tz=timezone.utc),
+        default_factory=lambda: datetime.now(tz=UTC),
         description="UTC timestamp when this finding was created.",
     )
     scanner_version: str = Field(
         description="Version of Zelythion that produced this finding.",
     )
-    false_positive_notes: Optional[str] = Field(
+    false_positive_notes: str | None = Field(
         default=None,
         description="Notes on known false-positive conditions for this check.",
     )
@@ -316,10 +317,9 @@ class Finding(BaseModel):
     def check_id_format(cls, v: str) -> str:
         """Enforce CHECK-NNN format (e.g., HDR-001, CKI-002)."""
         import re
+
         if not re.match(r"^[A-Z]{2,6}-\d{3,5}$", v):
-            raise ValueError(
-                f"check_id must match pattern [A-Z]{{2,6}}-[0-9]{{3,5}}, got: {v!r}"
-            )
+            raise ValueError(f"check_id must match pattern [A-Z]{{2,6}}-[0-9]{{3,5}}, got: {v!r}")
         return v
 
 
@@ -364,7 +364,7 @@ class ScanResult(BaseModel):
 
     # --- Timing ---
     started_at: datetime = Field(description="UTC scan start time.")
-    completed_at: Optional[datetime] = Field(
+    completed_at: datetime | None = Field(
         default=None,
         description="UTC scan completion time (None if scan did not complete normally).",
     )
@@ -404,6 +404,5 @@ class ScanResult(BaseModel):
     def summary_counts(self) -> dict[str, int]:
         """Return counts of findings per severity."""
         return {
-            severity: len(findings)
-            for severity, findings in self.findings_by_severity().items()
+            severity: len(findings) for severity, findings in self.findings_by_severity().items()
         }

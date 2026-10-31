@@ -13,9 +13,9 @@ No network requests are made.
 
 from __future__ import annotations
 
-import pytest
-from datetime import timezone
+from datetime import UTC
 
+import pytest
 from pydantic import ValidationError
 
 from zelythion import __version__
@@ -28,10 +28,8 @@ from zelythion.models import (
     HttpEvidence,
     OWASPMapping,
     ScanResult,
-    ScanStats,
     Severity,
 )
-
 
 # ---------------------------------------------------------------------------
 # Evidence
@@ -63,7 +61,7 @@ class TestEvidence:
     def test_evidence_is_immutable(self) -> None:
         ev = Evidence(summary="Immutable.")
         with pytest.raises(Exception):  # Pydantic frozen model
-            ev.summary = "mutated"  # type: ignore[misc]
+            setattr(ev, "summary", "mutated")
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +104,7 @@ class TestFinding:
 
     def test_timestamp_is_utc(self) -> None:
         f = self._make_finding()
-        assert f.timestamp.tzinfo == timezone.utc
+        assert f.timestamp.tzinfo == UTC
 
     def test_check_id_format_enforced(self) -> None:
         with pytest.raises(ValidationError, match="check_id"):
@@ -144,7 +142,7 @@ class TestFinding:
     def test_finding_is_immutable(self) -> None:
         f = self._make_finding()
         with pytest.raises(Exception):
-            f.title = "mutated"  # type: ignore[misc]
+            setattr(f, "title", "mutated")
 
     def test_references_stored(self) -> None:
         refs = ["https://owasp.org/", "https://mdn.io/csp"]
@@ -184,17 +182,19 @@ class TestScanResult:
 
     def test_scan_result_created(self) -> None:
         from datetime import datetime
+
         result = ScanResult(
             scanner_version=__version__,
             target="https://example.com",
             scan_profile="passive",
-            started_at=datetime.now(tz=timezone.utc),
+            started_at=datetime.now(tz=UTC),
         )
         assert result.scan_id
         assert result.findings == []
 
     def test_findings_by_severity(self) -> None:
         from datetime import datetime
+
         findings = [
             self._make_finding(Severity.high),
             self._make_finding(Severity.high),
@@ -205,7 +205,7 @@ class TestScanResult:
             scanner_version=__version__,
             target="https://example.com",
             scan_profile="passive",
-            started_at=datetime.now(tz=timezone.utc),
+            started_at=datetime.now(tz=UTC),
             findings=findings,
         )
         grouped = result.findings_by_severity()
@@ -216,6 +216,7 @@ class TestScanResult:
 
     def test_summary_counts(self) -> None:
         from datetime import datetime
+
         findings = [
             self._make_finding(Severity.critical),
             self._make_finding(Severity.high),
@@ -225,7 +226,7 @@ class TestScanResult:
             scanner_version=__version__,
             target="https://example.com",
             scan_profile="passive",
-            started_at=datetime.now(tz=timezone.utc),
+            started_at=datetime.now(tz=UTC),
             findings=findings,
         )
         counts = result.summary_counts()
@@ -235,11 +236,12 @@ class TestScanResult:
 
     def test_coverage_limitations_stored(self) -> None:
         from datetime import datetime
+
         result = ScanResult(
             scanner_version=__version__,
             target="https://example.com",
             scan_profile="passive",
-            started_at=datetime.now(tz=timezone.utc),
+            started_at=datetime.now(tz=UTC),
             coverage_limitations=["JavaScript rendering not evaluated."],
         )
         assert "JavaScript rendering not evaluated." in result.coverage_limitations
