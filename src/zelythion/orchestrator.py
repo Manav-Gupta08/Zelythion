@@ -9,32 +9,31 @@ The orchestrator coordinates the full scan lifecycle:
   5. Aggregates findings into a ScanResult (deduplicating by check+URL).
   6. Enforces the max_scan_duration deadline.
 
-Phase 4 update: single-page fetch replaced with passive BFS crawler.
-All pages discovered during the crawl are checked; findings are
-deduplicated so the same check does not fire twice for the same URL.
-
 Design decisions:
-- Orchestrator never imports checks directly; it accepts a check registry.
+- The orchestrator never imports checks directly; it accepts a check registry.
 - Each check exception is caught and recorded as a scan error, not a crash.
-- Findings are deduplicated by (check_id, affected_url) to prevent a
-  single configuration gap from generating hundreds of duplicate findings
-  across many pages.
+- Findings are deduplicated by (check_id, affected_url) to prevent the same
+  configuration gap from generating hundreds of duplicate findings across
+  many pages.
 - The scan result is always returned, even on partial failure.
+- Crawl statistics are captured from the iterator's summary after the crawl
+  loop completes; the client's request_count is the authoritative request total.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 from zelythion import __version__
 from zelythion.checks.base import BaseCheck
 from zelythion.checks.cookies import ALL_COOKIE_CHECKS
+from zelythion.checks.disclosure import ALL_DISCLOSURE_CHECKS
 from zelythion.checks.headers import ALL_HEADER_CHECKS
+from zelythion.checks.tls import ALL_TLS_CHECKS
 from zelythion.config import ScanConfig
-from zelythion.crawler import CrawlSummary, PassiveCrawler
+from zelythion.crawler import CrawlIterator, CrawlSummary, PassiveCrawler
 from zelythion.errors import ZelythionError
 from zelythion.http_client import BoundedHttpClient
 from zelythion.models import Finding, ScanResult, ScanStats
@@ -42,8 +41,10 @@ from zelythion.scope import ScopeValidator
 
 logger = logging.getLogger(__name__)
 
-# Default registry — all checks enabled in passive profile.
-DEFAULT_CHECKS: list[BaseCheck] = ALL_HEADER_CHECKS + ALL_COOKIE_CHECKS
+# Default registry — all passive checks enabled.
+DEFAULT_CHECKS: list[BaseCheck] = (
+    ALL_HEADER_CHECKS + ALL_COOKIE_CHECKS + ALL_TLS_CHECKS + ALL_DISCLOSURE_CHECKS
+)
 
 
 class ScanOrchestrator:
@@ -60,7 +61,7 @@ class ScanOrchestrator:
     def __init__(
         self,
         config: ScanConfig,
-        checks: Optional[list[BaseCheck]] = None,
+        checks: list[BaseCheck] | None = None,
     ) -> None:
         self._config = config
         self._checks = checks if checks is not None else DEFAULT_CHECKS
@@ -72,13 +73,15 @@ class ScanOrchestrator:
 
         Never raises — all errors are captured in ScanResult.errors.
         """
-        started_at = datetime.now(tz=timezone.utc)
+        started_at = datetime.now(tz=UTC)
         deadline = time.monotonic() + self._config.max_scan_duration
         errors: list[str] = []
         limitations: list[str] = [
             "JavaScript-rendered content is not evaluated.",
             "Authenticated endpoints are not tested without credentials.",
             "A scan with no findings does not mean the target is secure.",
+            "TLS certificate details are observed but not deeply validated "
+            "without a live connection.",
         ]
 
         # --- Scope setup ---
@@ -91,7 +94,7 @@ class ScanOrchestrator:
                 target=self._config.target,
                 scan_profile=self._config.profile.value,
                 started_at=started_at,
-                completed_at=datetime.now(tz=timezone.utc),
+                completed_at=datetime.now(tz=UTC),
                 errors=[f"Target validation failed: {exc}"],
                 coverage_limitations=limitations,
                 stats=ScanStats(),
@@ -100,13 +103,16 @@ class ScanOrchestrator:
         all_findings: list[Finding] = []
         checks_executed = 0
         checks_skipped = 0
-        crawl_summary = CrawlSummary()
+        timed_out = False
 
         def on_crawl_error(url: str, exc: Exception) -> None:
             errors.append(f"Crawl error on {url!r}: {exc}")
 
         # Deduplication key: (check_id, normalized_affected_url)
         seen_findings: set[tuple[str, str]] = set()
+
+        # Capture the iterator so we can read its summary after the loop.
+        crawl_iterator: CrawlIterator | None = None
 
         with BoundedHttpClient(config=self._config, scope=scope) as client:
             crawler = PassiveCrawler(
@@ -116,22 +122,29 @@ class ScanOrchestrator:
                 on_error=on_crawl_error,
             )
 
-            for page in crawler.crawl(start_url=target):
+            crawl_iterator = crawler.crawl(start_url=target)
+
+            for page in crawl_iterator:
                 # Deadline guard.
                 if time.monotonic() > deadline:
+                    timed_out = True
                     errors.append(
-                        f"Scan deadline reached after {crawl_summary.pages_crawled} page(s); "
+                        f"Scan deadline reached after "
+                        f"{crawl_iterator.summary.pages_crawled} page(s); "
                         "crawl terminated early."
                     )
                     break
 
                 logger.info(
                     "Running %d checks on %s (depth=%d)",
-                    len(self._checks), page.url, page.depth,
+                    len(self._checks),
+                    page.url,
+                    page.depth,
                 )
 
                 for check in self._checks:
                     if time.monotonic() > deadline:
+                        timed_out = True
                         break
                     try:
                         page_findings = check.run(page.response)
@@ -147,15 +160,13 @@ class ScanOrchestrator:
                         errors.append(err_msg)
                         logger.exception(err_msg)
 
-            # Capture final crawl stats from the iterator.
-            crawl_summary = crawler.crawl(target).summary if False else CrawlSummary(
-                pages_crawled=0,
+            # Capture crawl stats from the iterator after the loop.
+            crawl_summary: CrawlSummary = (
+                crawl_iterator.summary if crawl_iterator is not None else CrawlSummary()
             )
-            # Use client's request count as source of truth.
             total_requests = client.request_count
 
-        # Use the crawler's own summary (accessed via the for loop's iterator).
-        completed_at = datetime.now(tz=timezone.utc)
+        completed_at = datetime.now(tz=UTC)
         duration = (completed_at - started_at).total_seconds()
 
         return ScanResult(
@@ -164,12 +175,13 @@ class ScanOrchestrator:
             scan_profile=self._config.profile.value,
             started_at=started_at,
             completed_at=completed_at,
+            timed_out=timed_out,
             findings=all_findings,
             errors=errors,
             coverage_limitations=limitations,
             stats=ScanStats(
                 total_requests=total_requests,
-                pages_discovered=total_requests,  # each request = one page in Phase 4
+                pages_discovered=crawl_summary.pages_crawled,
                 checks_executed=checks_executed,
                 checks_skipped=checks_skipped,
                 duration_seconds=duration,
@@ -192,7 +204,7 @@ class ScanOrchestrator:
             target=self._config.target,
             scan_profile=self._config.profile.value,
             started_at=started_at,
-            completed_at=datetime.now(tz=timezone.utc),
+            completed_at=datetime.now(tz=UTC),
             timed_out=True,
             errors=errors,
             coverage_limitations=limitations,
