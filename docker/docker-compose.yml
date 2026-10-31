@@ -1,0 +1,14 @@
+services:
+  scanner:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: zelythion:latest
+    container_name: zelythion-scanner
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - ../reports:/app/reports
+    command: ["--help"]
