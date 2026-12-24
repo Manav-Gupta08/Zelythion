@@ -16,7 +16,8 @@ Safety properties guaranteed by this client:
                         decompressed size passes max_response_size.
 6. Timeouts:            connect, read, and total body time are all bounded.
 7. Redaction:           cookie values and other sensitive headers are redacted
-                        before a response leaves this module.
+                        before a response leaves this module, as are the scan's
+                        own login credentials wherever the target repeats them.
 8. Concurrency limit:   a semaphore caps simultaneous requests.
 9. Rate limiting:       a token bucket enforces requests_per_second.
 10. Request budget:     max_requests is a hard ceiling that includes redirects.
@@ -24,6 +25,7 @@ Safety properties guaranteed by this client:
 
 from __future__ import annotations
 
+import http.cookiejar
 import logging
 import ssl
 import threading
@@ -36,6 +38,7 @@ from functools import cached_property
 import httpx
 
 from zelythion import __version__
+from zelythion.auth import Credentials
 from zelythion.config import ScanConfig
 from zelythion.errors import (
     ConnectionError,
@@ -192,6 +195,8 @@ class BoundedHttpClient:
         self._scope = scope
         self._validator = ScopeValidator(lab_mode=config.lab_mode)
 
+        self._credentials = Credentials(config.target, config.auth_headers)
+
         self._semaphore = threading.Semaphore(config.max_concurrency)
         self._rate_limiter = _TokenBucket(rate=config.requests_per_second)
 
@@ -210,11 +215,17 @@ class BoundedHttpClient:
                 validator=self._validator,
             )
 
+        # With a login, the supplied cookies are sent as they are. Ignore those that
+        # the site sets, which might otherwise go out over plain HTTP.
+        refuse_all = http.cookiejar.DefaultCookiePolicy(allowed_domains=[])
+        cookies = http.cookiejar.CookieJar(refuse_all) if self._credentials else None
+
         self._client = httpx.Client(
             transport=transport,
             timeout=httpx.Timeout(config.timeout, connect=config.connect_timeout),
             follow_redirects=False,  # Redirects are followed here, with scope checks.
             trust_env=False,
+            cookies=cookies,
             headers={
                 "User-Agent": USER_AGENT,
                 # Leaves out brotli and zstd, whose compression ratios would let a
@@ -263,6 +274,20 @@ class BoundedHttpClient:
             DecompressionError: The body could not be decompressed.
             HttpClientError: Any other transport or protocol failure.
         """
+        try:
+            return self._get(url, follow_redirects)
+        except ZelythionError as exc:
+            # Messages quote the target, which may have repeated the credentials.
+            message = self._credentials.scrub(str(exc))
+            if message == str(exc):
+                raise
+            raise type(exc)(message) from None
+
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _get(self, url: str, follow_redirects: bool | None) -> HttpResponse:
         if follow_redirects is None:
             follow_redirects = self._config.follow_redirects
 
@@ -280,35 +305,38 @@ class BoundedHttpClient:
                     response.set_cookies = set_cookies
                     return response
 
-                redirect_chain.append(current_url)
+                redirect_chain.append(self._credentials.scrub(current_url))
                 if len(redirect_chain) > self._config.max_redirects:
                     raise TooManyRedirectsError(
                         f"Exceeded max_redirects={self._config.max_redirects} "
-                        f"following {display_url(url)}"
+                        f"following {self._display(url)}"
                     )
                 current_url = self._validate_redirect(current_url, location)
 
-    # ------------------------------------------------------------------
-    # Internal
-    # ------------------------------------------------------------------
+    def _display(self, url: str) -> str:
+        """Return a URL for messages. Scrubbed first, because display_url() shortens it."""
+        return display_url(self._credentials.scrub(url))
 
     def _validate_redirect(self, source: str, location: str) -> str:
         """Resolve a Location header against its source and check it is in scope."""
         if not location:
-            raise HttpClientError(f"Redirect from {display_url(source)} has no Location header.")
+            raise HttpClientError(f"Redirect from {self._display(source)} has no Location header.")
         try:
             destination = urllib.parse.urljoin(source, location)
         except ValueError as exc:
             raise HttpClientError(
-                f"Redirect from {display_url(source)} has an invalid Location: {exc}"
+                f"Redirect from {self._display(source)} has an invalid Location: {exc}"
             ) from exc
 
-        logger.debug("Redirect: %s -> %s", display_url(source), display_url(destination))
+        logger.debug("Redirect: %s -> %s", self._display(source), self._display(destination))
         try:
             return self._validator.validate_url_in_scope(destination, self._scope)
         except ScopeError as exc:
+            # The reason quotes a shortened URL, which could end in part of a secret.
+            has_secret = self._credentials.scrub(destination) != destination
+            reason = "it leaves the scan scope." if has_secret else str(exc)
             raise RedirectOutOfScopeError(
-                f"Redirect from {display_url(source)} was not followed: {exc}"
+                f"Redirect from {self._display(source)} was not followed: {reason}"
             ) from exc
 
     def _reserve_request(self) -> None:
@@ -330,10 +358,11 @@ class BoundedHttpClient:
         self._reserve_request()
         self._rate_limiter.consume()
 
-        target = display_url(url)
+        target = self._display(url)
         started = time.monotonic()
         try:
-            with self._client.stream("GET", url) as response:
+            headers = self._credentials.headers_for(url)
+            with self._client.stream("GET", url, headers=headers) as response:
                 tls = _tls_info(response)
                 body = self._read_body(response, target)
         except ZelythionError:
@@ -353,13 +382,14 @@ class BoundedHttpClient:
                 f"Request to {target} failed: {type(exc).__name__}: {exc}"
             ) from exc
 
+        scrub = self._credentials.scrub
         sanitized = HttpResponse(
-            url=url,
+            url=scrub(url),
             status_code=response.status_code,
-            headers=redact_headers(response.headers),
-            body=body,
+            headers=redact_headers({k: scrub(v) for k, v in response.headers.items()}),
+            body=self._credentials.scrub_bytes(body),
             set_cookies=[
-                SetCookie(url, redact_set_cookie(header))
+                SetCookie(scrub(url), scrub(redact_set_cookie(header)))
                 for header in response.headers.get_list("set-cookie")
             ],
             elapsed_ms=(time.monotonic() - started) * 1000.0,

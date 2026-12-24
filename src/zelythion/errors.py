@@ -30,6 +30,10 @@ class SchemeError(ScopeError):
     """The URL scheme is not permitted."""
 
 
+class ExcludedUrlError(ScopeError):
+    """A URL is in scope, but the scan was told or decided not to request it."""
+
+
 # ---------------------------------------------------------------------------
 # HTTP / network errors
 # ---------------------------------------------------------------------------

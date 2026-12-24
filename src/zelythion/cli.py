@@ -30,6 +30,7 @@ from rich.table import Table
 from rich.text import Text
 
 from zelythion import AUTHORIZATION_NOTICE, __version__
+from zelythion.auth import parse_auth_headers
 from zelythion.checks import ALL_CHECKS
 from zelythion.config import OutputFormat, ScanConfig, ScanProfile
 from zelythion.models import ScanResult, ScanStatus, Severity
@@ -159,6 +160,26 @@ def scan(
         float,
         typer.Option("--rate", help="Maximum requests per second.", min=0.1, max=50.0),
     ] = 5.0,
+    auth_header: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--auth-header",
+            help="Header of a logged-in session, such as 'Cookie: session=...'. Use @FILE to "
+            "read it from a file. Can be repeated.",
+            metavar="HEADER",
+            show_default=False,
+        ),
+    ] = None,
+    exclude: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--exclude",
+            help="Path that must not be requested, such as /admin or '/reports/*'. "
+            "Can be repeated.",
+            metavar="PATH",
+            show_default=False,
+        ),
+    ] = None,
     lab_mode: Annotated[
         bool,
         typer.Option(
@@ -196,6 +217,8 @@ def scan(
     try:
         config = ScanConfig(
             target=ScopeValidator(lab_mode=lab_mode).validate_target_url(target),
+            exclude=tuple(exclude or ()),
+            auth_headers=parse_auth_headers(auth_header or ()),
             profile=profile,
             output_format=output_format,
             output_file=str(output) if output else None,
@@ -213,6 +236,10 @@ def scan(
         _fail(f"Target rejected: {exc}")
     except ValidationError as exc:
         _fail("; ".join(error["msg"] for error in exc.errors()))
+    except OSError as exc:
+        _fail(f"Cannot read the login headers: {exc}")
+    except ValueError as exc:
+        _fail(str(exc))
 
     if not yes:
         _confirm_authorization()
@@ -224,6 +251,11 @@ def scan(
         err_console.print(
             "[yellow]No active checks are implemented yet. Running the passive checks.[/yellow]"
         )
+    if config.auth_headers:
+        names = ", ".join(config.auth_headers)
+        err_console.print(f"[yellow]Scanning with a login ({escape(names)}).[/yellow]")
+        if config.target.startswith("http://"):
+            err_console.print("[red]The login is sent unencrypted to this http:// target.[/red]")
     if lab_mode:
         err_console.print("[yellow]Lab mode: private network targets are allowed.[/yellow]")
 
@@ -349,7 +381,9 @@ def _print_summary(result: ScanResult, out: Console) -> None:
     if result.status == ScanStatus.failed:
         out.print("[red]No page could be retrieved, so nothing was assessed.[/red]")
         return
-    if result.status != ScanStatus.complete:
+    if result.status == ScanStatus.login_failed:
+        out.print("[yellow]⚠ Results do not cover the pages behind the login.[/yellow]\n")
+    elif result.status != ScanStatus.complete:
         out.print("[yellow]⚠ The scan stopped early, so results are incomplete.[/yellow]\n")
 
     if not result.findings:

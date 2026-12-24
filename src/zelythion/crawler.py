@@ -32,6 +32,7 @@ from dataclasses import dataclass
 
 from zelythion.config import ScanConfig
 from zelythion.errors import (
+    ExcludedUrlError,
     RedirectOutOfScopeError,
     RequestBudgetExceededError,
     ScopeError,
@@ -115,6 +116,7 @@ class CrawlSummary:
     pages_crawled: int = 0
     urls_skipped_scope: int = 0
     urls_skipped_budget: int = 0
+    urls_excluded: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -191,6 +193,7 @@ class CrawlIterator:
         self._queue: deque[tuple[str, int]] = deque()  # (url, depth)
         self._queued = 0  # Number of URLs ever queued.
         self._seen: set[str] = set()  # Keys of every in-scope URL found so far.
+        self._excluded: set[str] = set()  # Keys of every URL excluded from the scan.
         self._visited: set[str] = set()  # Keys of every page fetched, after redirects.
         self._out_of_requests = False
 
@@ -284,6 +287,12 @@ class CrawlIterator:
         """Queue a URL if it is in scope and has not been seen before."""
         try:
             validated_url = self._validator.validate_url_in_scope(url, self._scope)
+        except ExcludedUrlError as exc:
+            if len(self._excluded) < _MAX_TRACKED_URLS:
+                self._excluded.add(dedup_key(url))
+                self.summary.urls_excluded = len(self._excluded)
+            logger.debug("%s", exc)
+            return
         except ScopeError as exc:
             self.summary.urls_skipped_scope += 1
             logger.debug("Skipping out-of-scope URL: %s", exc)

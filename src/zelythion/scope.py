@@ -12,6 +12,8 @@ Safety properties enforced here:
   (2130706433, 0x7f000001, 127.1) and IPv4 addresses embedded in IPv6.
 - Cloud metadata endpoint blocking (169.254.169.254, etc.).
 - Host and port allowlist enforcement.
+- Exclusions: paths named by the operator and, for scans with a login, links that
+  could end the session or change data.
 - Rejection of URLs with embedded credentials or ambiguous authorities.
 - URL normalization and a maximum URL length.
 
@@ -21,13 +23,20 @@ checked when the connection is made, in zelythion.transport.
 
 from __future__ import annotations
 
+import fnmatch
 import ipaddress
+import posixpath
 import re
 import socket
 import urllib.parse
 from dataclasses import dataclass, field
 
-from zelythion.errors import PrivateDestinationError, SchemeError, ScopeError
+from zelythion.errors import (
+    ExcludedUrlError,
+    PrivateDestinationError,
+    SchemeError,
+    ScopeError,
+)
 from zelythion.utils import display_url
 
 __all__ = [
@@ -77,6 +86,30 @@ _LAB_MODE_CATEGORIES: frozenset[str] = frozenset({"loopback", "private"})
 # NAT64 well-known prefix (RFC 6052): the low 32 bits are an IPv4 address.
 _NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
 
+# Words that mark a link as ending the session, wherever they appear in it.
+_LOGOUT_RE = re.compile(r"(?:logout|logoff|signout|signoff)|(?<![a-z])(?:log|sign)-(?:out|off)\b")
+
+# Words that mark a link as changing data when they start or end a path segment or
+# a query parameter, as in /users/5/delete, /delete-user.php, or ?action=delete.
+_STATE_CHANGING_WORDS: frozenset[str] = frozenset(
+    {
+        "approve",
+        "cancel",
+        "deactivate",
+        "delete",
+        "destroy",
+        "disable",
+        "erase",
+        "purge",
+        "reject",
+        "remove",
+        "reset",
+        "revoke",
+        "terminate",
+        "unsubscribe",
+    }
+)
+
 # Characters that URL parsers disagree about, or that hide the real host.
 _AMBIGUOUS_AUTHORITY_RE = re.compile(r"[\\\s\x00-\x1f\x7f]")
 
@@ -89,6 +122,25 @@ _AMBIGUOUS_AUTHORITY_RE = re.compile(r"[\\\s\x00-\x1f\x7f]")
 def effective_port(parsed: urllib.parse.ParseResult) -> int | None:
     """Return the explicit port, or the default port for the URL's scheme."""
     return parsed.port if parsed.port is not None else DEFAULT_PORTS.get(parsed.scheme)
+
+
+def may_change_state(url: str) -> bool:
+    """
+    Return True if requesting a URL could end a session or change data.
+
+    GET requests should do neither, but on many sites some links do. The test is a
+    heuristic on the names in the path and query.
+    """
+    parsed = urllib.parse.urlparse(url)
+    text = urllib.parse.unquote_plus(f"{parsed.path}?{parsed.query}")
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", "-", text).lower()  # deleteUser -> delete-user
+    for part in re.split(r"[/?&=;]+", text):
+        words = [word for word in re.split(r"[^a-z0-9]+", re.sub(r"\.\w{1,5}$", "", part)) if word]
+        if words and (
+            _LOGOUT_RE.search("-".join(words)) or {words[0], words[-1]} & _STATE_CHANGING_WORDS
+        ):
+            return True
+    return False
 
 
 def normalize_url(raw_url: str) -> str:
@@ -121,11 +173,17 @@ class ScopeSpec:
             target URL unless overridden.
         allow_subdomains: When True, subdomains of allowed_hosts are permitted.
         allowed_ports: Permitted ports, or None to permit any port.
+        excluded_paths: Paths that must not be requested, along with everything
+            below them. * matches any characters, so "/admin/*" excludes what is
+            below /admin but not the page itself.
+        avoid_state_changes: Also exclude links that may_change_state() flags.
     """
 
     allowed_hosts: frozenset[str] = field(default_factory=frozenset)
     allow_subdomains: bool = False
     allowed_ports: frozenset[int] | None = None
+    excluded_paths: tuple[str, ...] = ()
+    avoid_state_changes: bool = False
 
     def is_host_in_scope(self, hostname: str) -> bool:
         """Return True if the hostname is within the configured scope."""
@@ -139,6 +197,19 @@ class ScopeSpec:
     def is_port_in_scope(self, port: int | None) -> bool:
         """Return True if the port is within the configured scope."""
         return self.allowed_ports is None or port in self.allowed_ports
+
+    def exclusion_reason(self, url: str) -> str | None:
+        """Return why a URL must not be requested, or None if it may be."""
+        path = posixpath.normpath("/" + urllib.parse.unquote(urllib.parse.urlparse(url).path))
+        # normpath keeps a double slash at the start, which servers treat as one.
+        path = "/" + path.lstrip("/")
+        for pattern in self.excluded_paths:
+            base = pattern.rstrip("/")
+            if fnmatch.fnmatchcase(path, base) or fnmatch.fnmatchcase(path, f"{base}/*"):
+                return f"its path matches the exclusion {pattern!r}"
+        if self.avoid_state_changes and may_change_state(url):
+            return "it could end the session or change data"
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -190,9 +261,17 @@ class ScopeValidator:
                 f"{display_url(normalized)} is outside the authorized scan scope "
                 f"(allowed ports: {', '.join(map(str, sorted(scope.allowed_ports or ())))})."
             )
+        if reason := scope.exclusion_reason(normalized):
+            raise ExcludedUrlError(f"{display_url(normalized)} is not requested because {reason}.")
         return normalized
 
-    def build_scope_from_target(self, target_url: str) -> ScopeSpec:
+    def build_scope_from_target(
+        self,
+        target_url: str,
+        *,
+        excluded_paths: tuple[str, ...] = (),
+        avoid_state_changes: bool = False,
+    ) -> ScopeSpec:
         """
         Build a ScopeSpec from a validated target URL.
 
@@ -205,7 +284,12 @@ class ScopeValidator:
         port = effective_port(parsed)
         default_ports = frozenset(DEFAULT_PORTS.values())
         ports = default_ports if port is None or port in default_ports else frozenset({port})
-        return ScopeSpec(allowed_hosts=frozenset({hostname}), allowed_ports=ports)
+        return ScopeSpec(
+            allowed_hosts=frozenset({hostname}),
+            allowed_ports=ports,
+            excluded_paths=excluded_paths,
+            avoid_state_changes=avoid_state_changes,
+        )
 
     def check_ip(self, ip: IPAddress) -> None:
         """

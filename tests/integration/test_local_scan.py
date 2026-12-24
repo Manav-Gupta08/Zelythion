@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,8 +32,14 @@ PAGES = {
 }
 
 
+SESSION = "0123456789abcdef"  # pragma: allowlist secret
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        if self.path.startswith("/account"):
+            self._account()
+            return
         body = PAGES.get(self.path)
         self.send_response(404 if body is None else 200)
         self.send_header("Content-Type", "text/html")
@@ -42,6 +49,24 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body or b"not found")
 
+    def _account(self) -> None:
+        """Pages behind a login. Logging out ends the session for good."""
+        sessions: set[str] = self.server.sessions  # type: ignore[attr-defined]
+        if self.headers.get("Cookie") not in {f"sid={session}" for session in sessions}:
+            self.send_response(302)
+            self.send_header("Location", "/login")
+            self.end_headers()
+            return
+        if self.path == "/account/logout":
+            sessions.clear()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(
+            b'<a href="/account/logout">log out</a><a href="/account/orders">orders</a>'
+            + f"<p>Your session is {SESSION}. ORA-00001 {SESSION}</p>".encode()
+        )
+
     def log_message(self, format: str, *args: object) -> None:
         pass
 
@@ -50,6 +75,7 @@ class _Handler(BaseHTTPRequestHandler):
 def _serve(tls: ssl.SSLContext | None = None) -> Iterator[str]:
     """Run a server on a free port and yield its URL."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.sessions = {SESSION}  # type: ignore[attr-defined]
     if tls:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -158,6 +184,35 @@ def test_command_line_end_to_end(encoding: str) -> None:
 def test_summary_on_a_limited_console() -> None:
     with _serve() as url:
         assert b"Scan complete" in _run_command(url, "text", "ascii")
+
+
+def test_pages_behind_a_login(https_url: str, tmp_path: Path) -> None:
+    login = tmp_path / "login"
+    report = tmp_path / "report.json"
+
+    def scan(session: str) -> tuple[int, dict[str, Any], str]:
+        login.write_text(f"Cookie: sid={session}\n", encoding="utf-8")
+        process = subprocess.run(
+            [sys.executable, "-m", "zelythion", "scan", f"{https_url}account", "--yes"]
+            + ["--lab-mode", "--insecure", "--auth-header", f"@{login}", "-v", "-o", str(report)],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        text = report.read_text(encoding="utf-8")
+        return process.returncode, json.loads(text), process.stdout + process.stderr + text
+
+    exit_code, document, everything = scan(SESSION)
+    assert exit_code == 0
+    assert document["authenticated"] is True
+    assert document["status"] == "complete"
+    assert document["stats"]["pages_discovered"] == 2  # The account and its orders.
+    assert "DSC-002" in {finding["check_id"] for finding in document["findings"]}
+    assert SESSION not in everything
+
+    exit_code, document, _ = scan("expired-session")
+    assert exit_code == 11
+    assert document["status"] == "login_failed"
 
 
 def test_loopback_blocked_without_lab_mode() -> None:

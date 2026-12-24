@@ -20,6 +20,7 @@ __all__ = [
     "SENSITIVE_QUERY_PARAMS",
     "SENSITIVE_REQUEST_HEADERS",
     "SENSITIVE_RESPONSE_HEADERS",
+    "URL_REDACTED_MARKER",
     "display_url",
     "is_sensitive_header",
     "redact_headers",
@@ -33,7 +34,7 @@ __all__ = [
 REDACTED_MARKER = "[REDACTED]"
 
 # Marker used inside URLs, where square brackets are not valid characters.
-_URL_MARKER = "REDACTED"
+URL_REDACTED_MARKER = "REDACTED"
 
 SENSITIVE_REQUEST_HEADERS: frozenset[str] = frozenset(
     {
@@ -81,6 +82,8 @@ SENSITIVE_QUERY_PARAMS: frozenset[str] = frozenset(
         "key",
         "session",
         "sessionid",
+        "jsessionid",
+        "phpsessid",
         "session_id",
         "sid",
         "csrf",
@@ -154,7 +157,7 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
 def _redact_param(match: re.Match[str]) -> str:
     delimiter, name, _value = match.groups()
     if urllib.parse.unquote_plus(name).strip().lower() in SENSITIVE_QUERY_PARAMS:
-        return f"{delimiter}{name}={_URL_MARKER}"
+        return f"{delimiter}{name}={URL_REDACTED_MARKER}"
     return match.group(0)
 
 

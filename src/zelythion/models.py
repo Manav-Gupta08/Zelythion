@@ -368,6 +368,9 @@ class ScanStatus(StrEnum):
     cancelled = "cancelled"
     """The operator interrupted the scan; results are partial."""
 
+    login_failed = "login_failed"
+    """The target asked for a login although credentials were supplied."""
+
     failed = "failed"
     """No page could be retrieved, so nothing was assessed."""
 
@@ -405,6 +408,10 @@ class ScanResult(BaseModel):
     # --- Target ---
     target: SafeUrl = Field(description="Normalized target URL.")
     scan_profile: str = Field(description="Scan profile used (passive or active).")
+    authenticated: bool = Field(
+        default=False,
+        description="True if the scan was run with login credentials.",
+    )
 
     # --- Timing ---
     started_at: datetime = Field(description="UTC scan start time.")
@@ -419,6 +426,10 @@ class ScanResult(BaseModel):
     cancelled: bool = Field(
         default=False,
         description="True if the scan was cancelled by the operator.",
+    )
+    login_failed: bool = Field(
+        default=False,
+        description="True if the target did not accept the credentials, or ended the session.",
     )
 
     # --- Results ---
@@ -447,6 +458,8 @@ class ScanResult(BaseModel):
             return ScanStatus.timed_out
         if self.stats.pages_discovered == 0:
             return ScanStatus.failed
+        if self.login_failed:
+            return ScanStatus.login_failed
         return ScanStatus.complete
 
     def sorted_findings(self) -> list[Finding]:

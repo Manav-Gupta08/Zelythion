@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+
+from zelythion.auth import validate_auth_header
 
 
 class ScanProfile(StrEnum):
@@ -45,10 +47,21 @@ class ScanConfig(BaseModel):
     All resource limits are bounded to prevent runaway scans.
     """
 
-    model_config = {"frozen": True}
+    # Validation errors must not repeat the input, which can contain credentials.
+    model_config = {"frozen": True, "hide_input_in_errors": True}
 
     # --- Target ---
     target: str = Field(description="Normalized target URL (https://hostname[:port][/path]).")
+    exclude: tuple[str, ...] = Field(
+        default=(),
+        description="Paths that must not be requested, such as /admin or /reports/*.",
+    )
+
+    # --- Login ---
+    auth_headers: dict[str, SecretStr] = Field(
+        default_factory=dict,
+        description="Headers of a logged-in session, such as Cookie or Authorization.",
+    )
 
     # --- Profile ---
     profile: ScanProfile = Field(
@@ -167,6 +180,21 @@ class ScanConfig(BaseModel):
         if not (stripped.startswith("http://") or stripped.startswith("https://")):
             raise ValueError(f"Target must be an http:// or https:// URL, got: {stripped!r}")
         return stripped
+
+    @field_validator("exclude")
+    @classmethod
+    def exclusions_must_match_paths(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        for pattern in v:
+            if not pattern.startswith(("/", "*")):
+                raise ValueError(f"An excluded path must start with / or *, got: {pattern!r}")
+        return v
+
+    @field_validator("auth_headers")
+    @classmethod
+    def auth_headers_must_be_sendable(cls, v: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        for name, value in v.items():
+            validate_auth_header(name, value.get_secret_value())
+        return v
 
     @model_validator(mode="after")
     def unverified_tls_requires_lab_mode(self) -> ScanConfig:

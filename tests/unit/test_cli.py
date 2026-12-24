@@ -224,6 +224,51 @@ class TestOptions:
         assert not site.configs[0].verify_tls
 
 
+class TestLogin:
+    def test_header_passed_to_the_scan_but_never_printed(self, site: MockSite) -> None:
+        result = runner.invoke(
+            cli.app,
+            ["scan", TARGET, "--yes", "-v", "--auth-header", "Cookie: sid=hidden-value"],
+        )
+        assert result.exit_code == 0
+        assert site.configs[0].auth_headers["cookie"].get_secret_value() == "sid=hidden-value"
+        assert "Scanning with a login (cookie)" in result.stderr
+        assert "hidden" not in result.output
+
+    def test_header_file(self, site: MockSite, tmp_path: Path) -> None:
+        path = tmp_path / "login"
+        path.write_text("Authorization: Bearer hidden-value\n", encoding="utf-8")
+        runner.invoke(cli.app, ["scan", TARGET, "--yes", "--auth-header", f"@{path}"])
+        assert list(site.configs[0].auth_headers) == ["authorization"]
+
+    @pytest.mark.parametrize(
+        "header", ["hidden", "Host: hidden", "Cookie: hidden\u00e9", "@/no/such/hidden-file"]
+    )
+    def test_invalid_header_rejected(self, site: MockSite, header: str) -> None:
+        result = runner.invoke(cli.app, ["scan", TARGET, "--yes", "--auth-header", header])
+        assert result.exit_code == 10
+        assert "Error:" in result.stderr
+        assert header.startswith("@") or "hidden" not in result.output
+        assert site.configs == []
+
+    def test_warns_about_unencrypted_targets(self, site: MockSite) -> None:
+        arguments = ["scan", "http://example.com/", "--yes", "--auth-header", "Cookie: sid=1"]
+        assert "sent unencrypted" in runner.invoke(cli.app, arguments).stderr
+
+    def test_rejected_login_does_not_pass(self, site: MockSite) -> None:
+        site.respond = lambda request: httpx.Response(401 if request.url.scheme == "https" else 404)
+        result = runner.invoke(
+            cli.app, ["scan", "https://example.com/", "--yes", "--auth-header", "Cookie: sid=1"]
+        )
+        assert "did not accept the supplied login" in result.stdout
+        assert result.exit_code == 11
+
+    def test_exclusions_passed_to_the_scan(self, site: MockSite) -> None:
+        options = ["--exclude", "/admin", "--exclude", "*.pdf"]
+        runner.invoke(cli.app, ["scan", TARGET, "--yes", *options])
+        assert site.configs[0].exclude == ("/admin", "*.pdf")
+
+
 class TestOtherCommands:
     def test_version(self) -> None:
         result = runner.invoke(cli.app, ["--version"])

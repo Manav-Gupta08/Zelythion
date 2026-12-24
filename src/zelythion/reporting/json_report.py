@@ -25,7 +25,7 @@ from zelythion.utils import redact_headers, redact_url_query_params
 
 # The major version changes when existing fields change meaning or are removed,
 # the minor version when fields are added.
-REPORT_SCHEMA_VERSION = "1.1"
+REPORT_SCHEMA_VERSION = "1.2"
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +77,7 @@ def _build_report_document(result: ScanResult) -> dict[str, Any]:
         "scanner_version": result.scanner_version,
         "target": redact_url_query_params(result.target),
         "scan_profile": result.scan_profile,
+        "authenticated": result.authenticated,
         "status": result.status.value,
         "started_at": _fmt_dt(result.started_at),
         "completed_at": _fmt_dt(result.completed_at),
