@@ -25,10 +25,11 @@ Design decisions:
 from __future__ import annotations
 
 import logging
+import threading
 import urllib.parse
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 from zelythion.config import ScanConfig
@@ -272,8 +273,21 @@ class CrawlIterator:
         """Fetch a batch concurrently, returning outcomes in the same order."""
         if len(batch) == 1:
             return [self._fetch(batch[0][0])]
-        with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-            return list(pool.map(self._fetch, [url for url, _ in batch]))
+
+        # Python waits for the threads of an executor before it exits, but not for daemon
+        # threads: a server that does not answer cannot delay the exit after Ctrl+C.
+        outcomes: list[Future[HttpResponse | ZelythionError]] = []
+        for url, _ in batch:
+            outcome: Future[HttpResponse | ZelythionError] = Future()
+            threading.Thread(target=self._fetch_into, args=(outcome, url), daemon=True).start()
+            outcomes.append(outcome)
+        return [outcome.result() for outcome in outcomes]
+
+    def _fetch_into(self, outcome: Future[HttpResponse | ZelythionError], url: str) -> None:
+        try:
+            outcome.set_result(self._fetch(url))
+        except BaseException as exc:
+            outcome.set_exception(exc)  # Raised again where the result is read.
 
     def _render_all(self, pages: list[HttpResponse]) -> None:
         """Render the HTML pages. Those that fail keep the HTML from the server."""

@@ -413,11 +413,13 @@ class TestQueueing:
         # Each leaf blocks until all three are in flight, so a sequential crawl
         # would break the barrier.
         barrier = threading.Barrier(3, timeout=5)
+        daemons: list[bool] = []
 
         class Blocking(_Site):
             def __call__(self, request: httpx.Request) -> httpx.Response:
                 response = super().__call__(request)
                 if request.url.path != "/":
+                    daemons.append(threading.current_thread().daemon)
                     barrier.wait()
                 return response
 
@@ -425,6 +427,21 @@ class TestQueueing:
         paths, _, errors = site.crawl()
         assert paths == ["/", "/a", "/b", "/c"]
         assert errors == []
+        assert daemons == [True] * 3  # A server that hangs cannot delay the exit.
+
+    def test_unexpected_errors_are_not_lost_in_a_thread(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        get = BoundedHttpClient.get
+
+        def broken(client: BoundedHttpClient, url: str) -> HttpResponse:
+            if url.endswith("/b"):
+                raise RuntimeError("a bug")
+            return get(client, url)
+
+        monkeypatch.setattr(BoundedHttpClient, "get", broken)
+        with pytest.raises(RuntimeError, match="a bug"):
+            _Site({"/": ["/a", "/b"], "/a": []}).crawl()
 
     def test_page_budget_is_exact_and_leftovers_are_counted(self) -> None:
         site = _Site({"/": [f"/{n}" for n in range(10)], **{f"/{n}": [] for n in range(10)}})

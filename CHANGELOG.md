@@ -22,6 +22,8 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `HDR-003` no longer accepts `frame-ancestors *` as protection against clickjacking.
 - Links with parameters such as `&section=`, `&region=`, or `&copy=` were read as `§ion=`,
   `®ion=`, and `©=`, so the scanner requested the wrong URL.
+- Ctrl+C no longer waits for a server that does not answer. Previously, the scan could take up to
+  `--timeout` seconds to stop.
 - `DSC-004` also looks at `srcset` and `poster` attributes.
 - Header checks read values the way browsers do:
   - `HDR-002` reports values such as `nosniff; x`, which browsers ignore.
