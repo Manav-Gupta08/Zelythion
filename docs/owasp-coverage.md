@@ -69,9 +69,15 @@ causes: missing security headers, directory listings, and stack traces shown to 
 
 | Check ID | Description | Mode | Limitations | Status |
 |----------|-------------|------|-------------|--------|
+| LIB-001 | JavaScript library with known vulnerabilities (CWE-1395) | Passive | Only if the address of a script names the version | ✅ |
 | — | Dependency manifest analysis | Configuration | Requires access to package.json / requirements.txt | 📋 |
 
-**Black-box limit:** Dependencies and build pipelines are not visible from outside.
+LIB-001 knows 13 libraries: jQuery, jQuery UI, Bootstrap, AngularJS, Lodash, Handlebars, Underscore,
+Knockout, Mustache, Prism, Select2, DataTables, and Video.js. Its list of vulnerabilities is part of
+the scanner, as of December 2026, and is not complete. No finding does not mean that a library is
+safe.
+
+**Black-box limit:** Other dependencies and build pipelines are not visible from outside.
 
 ---
 
@@ -168,7 +174,7 @@ that passive observation rarely triggers.
 |----------|-------------------|---------|---------------------------|
 | A01 Broken Access Control | 0 | 3 | Many |
 | A02 Security Misconfiguration | 13 | 0 | Few |
-| A03 Software Supply Chain Failures | 0 | 1 | Most |
+| A03 Software Supply Chain Failures | 1 | 1 | Most |
 | A04 Cryptographic Failures | 7 | 0 | TLS internals |
 | A05 Injection | 0 | 3 | Many |
 | A06 Insecure Design | 0 | 0 | Most |
@@ -176,7 +182,7 @@ that passive observation rarely triggers.
 | A08 Software or Data Integrity Failures | 1 | 0 | Most |
 | A09 Security Logging and Alerting Failures | 0 | 0 | All |
 | A10 Mishandling of Exceptional Conditions | 0 (partial via DSC-002) | 0 | Most |
-| **Total** | **21** | **9** | — |
+| **Total** | **22** | **9** | — |
 
 ---
 

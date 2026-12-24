@@ -35,6 +35,7 @@ tests/
 │   ├── test_checks.py              # Header and cookie checks
 │   ├── test_csp.py                 # Quality of the Content-Security-Policy
 │   ├── test_forms.py               # Password forms
+│   ├── test_libraries.py           # Vulnerable JavaScript libraries
 │   ├── test_tls_checks.py          # Transport and certificate checks
 │   ├── test_disclosure_checks.py   # Disclosure, mixed content, and integrity checks
 │   ├── test_orchestrator.py        # Whole scans against mock sites

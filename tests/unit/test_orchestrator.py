@@ -272,7 +272,7 @@ class TestCoverageLimitations:
 class TestRegistry:
     def test_check_ids_are_unique(self) -> None:
         ids = [check.check_id for check in ALL_CHECKS]
-        assert len(ids) == len(set(ids)) == 21
+        assert len(ids) == len(set(ids)) == 22
 
     def test_metadata_complete(self) -> None:
         for check in ALL_CHECKS:
