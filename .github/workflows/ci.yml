@@ -98,6 +98,33 @@ jobs:
           zelythion checks list
 
   # ---------------------------------------------------------------------------
+  # Container image
+  # ---------------------------------------------------------------------------
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t zelythion:ci -f docker/Dockerfile .
+      - name: Check that the image runs as an unprivileged user
+        run: test "$(docker run --rm --entrypoint id zelythion:ci -u)" = 10001
+      - name: Run the scanner without capabilities or network
+        run: |
+          docker run --rm --network none --cap-drop ALL \
+            --security-opt no-new-privileges zelythion:ci --version
+          docker run --rm --network none zelythion:ci checks list
+      - name: Check that reports can be written to a mounted directory
+        run: |
+          mkdir reports
+          status=0
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/reports:/app/reports" \
+            --network none zelythion:ci scan https://example.com --yes \
+            --output /app/reports/report.json || status=$?
+          test "$status" -eq 11  # Without a network, the scan fails but still reports.
+          test -s reports/report.json
+
+  # ---------------------------------------------------------------------------
   # Dependency vulnerability check
   # ---------------------------------------------------------------------------
   dependency-audit:

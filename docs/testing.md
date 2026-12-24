@@ -94,8 +94,9 @@ requests to `main`. Every job must pass:
 2. **Type check**: `mypy src/ tests/`
 3. **Tests**: `pytest` with coverage on Python 3.11 and 3.12
 4. **Build**: wheel and source distribution, followed by a check of the installed command
-5. **Dependency audit**: `pip-audit`
-6. **Secret scan**: `detect-secrets`
+5. **Docker image**: builds the image, then checks its user and that it can write reports
+6. **Dependency audit**: `pip-audit`
+7. **Secret scan**: `detect-secrets`
 
 Fake credentials in tests need a `# pragma: allowlist secret` comment on the same
 line. Without it, the secret scan fails.
