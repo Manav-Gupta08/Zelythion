@@ -10,5 +10,4 @@ htmlcov
 dist
 build
 *.egg-info
-.secrets.baseline*
 reports

@@ -99,7 +99,7 @@ Zelythion can be integrated into automated security verification workflows.
 
 - name: Archive Scan Report
   if: always()  # Findings make the previous step fail.
-  uses: actions/upload-artifact@v4
+  uses: actions/upload-artifact@v7
   with:
     name: security-report
     path: zelythion-report.json
