@@ -147,6 +147,11 @@ def test_format(
     assert [config.output_format for config in configs] == [expected]
 
 
+def test_byte_order_mark(tmp_path: Path, configs: list[ScanConfig]) -> None:
+    _scan(tmp_path, "\ufeffmax-pages = 7")
+    assert configs[0].max_pages == 7
+
+
 def test_missing_file(configs: list[ScanConfig]) -> None:
     result = CliRunner().invoke(cli.app, ["scan", TARGET, "--yes", "-c", "/no/such/file"])
     assert result.exit_code == 10

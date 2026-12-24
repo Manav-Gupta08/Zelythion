@@ -40,7 +40,7 @@ def load_settings(path: Path, command: Callable[..., None], options: Mapping[str
         ValueError: If it is not valid, or has a setting that is unknown or not allowed.
     """
     try:
-        settings = tomllib.loads(path.read_text(encoding="utf-8"))
+        settings = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ValueError(f"{path} is not valid TOML: {exc}") from None
 
