@@ -20,8 +20,9 @@ from zelythion.checks.disclosure import (
     TechnologyDisclosureHeaderCheck,
     VerboseErrorDisclosureCheck,
 )
+from zelythion.checks.integrity import MissingSubresourceIntegrityCheck
 from zelythion.http_client import HttpResponse
-from zelythion.models import Confidence, Severity
+from zelythion.models import Confidence, Finding, Severity
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -371,3 +372,46 @@ class TestErrorPatterns:
             body=b"Traceback (most recent call last)",
         )
         assert len(VerboseErrorDisclosureCheck().run(response)) == 1
+
+
+# ---------------------------------------------------------------------------
+# SRI-001: Subresource integrity
+# ---------------------------------------------------------------------------
+
+
+class TestMissingSubresourceIntegrityCheck:
+    def _run(self, body: str) -> list[Finding]:
+        return MissingSubresourceIntegrityCheck().run(_make_response(body=body.encode()))
+
+    def test_third_party_resources_grouped_by_host(self) -> None:
+        findings = self._run(
+            '<script src="https://cdn.example/a.js"></script>'
+            '<script src="//cdn.example/b.js"></script>'
+            '<link rel="stylesheet" href="https://fonts.example/c.css">'
+        )
+        assert [f.affected_component for f in findings] == [
+            "External host: cdn.example",
+            "External host: fonts.example",
+        ]
+        assert "https://cdn.example/b.js" in findings[0].evidence.summary
+        assert findings[0].owasp is not None
+        assert findings[0].owasp.category_id == "A08"
+
+    def test_relative_urls_resolved_against_the_base_element(self) -> None:
+        findings = self._run('<base href="https://cdn.example/"><script src="/a.js"></script>')
+        assert [f.affected_component for f in findings] == ["External host: cdn.example"]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            '<script src="/local.js"></script>',
+            '<script src="https://example.com/local.js"></script>',
+            '<script src="https://cdn.example/a.js" integrity="sha384-abc"></script>',
+            '<img src="https://cdn.example/a.png">',
+            '<script src="data:text/javascript,1"></script>',
+            '<script src="https://[broken/a.js"></script>',
+            "<script>inline()</script>",
+        ],
+    )
+    def test_no_finding(self, body: str) -> None:
+        assert self._run(body) == []
