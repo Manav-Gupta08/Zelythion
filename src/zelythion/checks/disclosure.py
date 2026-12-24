@@ -16,8 +16,8 @@ Coverage notes:
 - DSC-003 is triggered by any non-empty X-Powered-By or related disclosure
   header, even if it reveals a technology without a version.
 - DSC-004 looks at the tags that load or submit to a URL. Ordinary links to
-  http:// sites are not mixed content. Resources added by scripts or referenced
-  from CSS are missed.
+  http:// sites are not mixed content. Resources referenced from CSS are missed,
+  and those added by scripts are only seen if the page was rendered.
 
 False-positive conditions:
 - DSC-001: Pages with 'Index of' in the title for legitimate reasons.

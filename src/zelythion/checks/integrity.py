@@ -6,7 +6,7 @@ Checks implemented:
 
 Coverage notes:
 - The check is passive. It inspects <script src> and <link rel="stylesheet">
-  tags in the served HTML; resources added by scripts are missed.
+  tags. Resources added by scripts are only seen if the page was rendered.
 - Only resources from a different host than the page are considered.
 - Findings are grouped by the host serving the resources.
 

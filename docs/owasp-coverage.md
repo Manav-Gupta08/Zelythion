@@ -31,7 +31,6 @@ Planned items are listed separately and must not be treated as delivered coverag
 |----------|-------------|------|-------------------|-------------|--------|
 | — | Insecure direct object reference | Active | Enumerable IDs returning 200 | Needs authenticated session | 📋 |
 | — | Path traversal | Active | Escaped path in response or 200 on ../../ | Needs active probe | 📋 |
-
 | — | SSRF via URL parameter probe | Active | Out-of-band callback or a specific error | Part of A01 since the 2025 edition | 📋 |
 
 **Black-box limit:** Authorization decisions are server-side. Whether a user can access a resource
@@ -132,7 +131,7 @@ authenticated testing and manual review.
 |----------|-------------|------|-----------|-----|--------|
 | SRI-001 | Third-party script or stylesheet without an integrity hash | Passive | Confirmed | CWE-353, CWE-829 | ✅ |
 
-**Black-box limit:** Resources added by scripts are missed. Update signing and deserialization
+**Black-box limit:** Resources added by scripts are only seen with `--render`. Update signing and deserialization
 cannot be assessed from outside.
 
 ---
