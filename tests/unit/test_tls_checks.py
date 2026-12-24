@@ -6,15 +6,18 @@ All tests use mock HttpResponse objects — no network requests are made.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from zelythion.checks.tls import (
+    CertificateExpiryCheck,
     MissingHttpsRedirectCheck,
     PlainHttpTargetCheck,
     SensitivePlainHttpPageCheck,
 )
-from zelythion.http_client import HttpResponse
-from zelythion.models import Confidence, Severity
+from zelythion.http_client import HttpResponse, TlsInfo
+from zelythion.models import Confidence, Finding, Severity
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -200,3 +203,27 @@ class TestSensitivePlainHttpPageCheck:
     )
     def test_lookalike_paths_do_not_match(self, path: str) -> None:
         assert self.check.run(_make_response(url=f"http://example.com{path}")) == []
+
+
+# ---------------------------------------------------------------------------
+# TLS-004: CertificateExpiryCheck
+# ---------------------------------------------------------------------------
+
+
+class TestCertificateExpiryCheck:
+    def _run(self, expires_in: timedelta | None) -> list[Finding]:
+        response = _make_response()
+        expires_at = datetime.now(tz=UTC) + expires_in if expires_in is not None else None
+        response.tls = TlsInfo(certificate_expires_at=expires_at)
+        return CertificateExpiryCheck().run(response)
+
+    def test_severity_rises_as_expiry_approaches(self) -> None:
+        assert self._run(timedelta(days=10))[0].severity == Severity.low
+        assert self._run(timedelta(days=2))[0].severity == Severity.medium
+
+    def test_no_finding_with_enough_validity_left(self) -> None:
+        assert self._run(timedelta(days=30)) == []
+
+    def test_no_finding_without_certificate_details(self) -> None:
+        assert self._run(None) == []
+        assert CertificateExpiryCheck().run(_make_response(url="http://example.com/")) == []

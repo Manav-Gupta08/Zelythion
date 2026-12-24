@@ -5,9 +5,11 @@ Checks implemented:
   TLS-001  Target accessible over plain HTTP (no HTTPS)
   TLS-002  HTTP response does not redirect to HTTPS
   TLS-003  Sensitive page served over HTTP (login, account, checkout paths)
+  TLS-004  TLS certificate expires soon
 
 Coverage notes:
-- All checks are passive. They inspect the URL and the response.
+- All checks are passive. They inspect the URL, the response, and the TLS
+  connection it arrived on.
 - For HTTPS targets, TLS-001 and TLS-002 also run against the plain HTTP front
   page of the same host.
 - An expired, self-signed, or mismatched certificate fails verification. It
@@ -20,6 +22,7 @@ False-positive conditions:
   http:// are less sensitive than login pages.
 - TLS-003: Path matching is heuristic. The path '/login' in a URL does not
   guarantee it contains an actual credential form.
+- TLS-004: Automated renewal may be scheduled for the last days of validity.
 
 References:
   https://owasp.org/Top10/2025/A04_2025-Cryptographic_Failures/
@@ -29,7 +32,9 @@ References:
 
 from __future__ import annotations
 
+import math
 import urllib.parse
+from datetime import UTC, datetime
 
 from zelythion.checks.base import OWASP_A04, BaseCheck
 from zelythion.http_client import HttpResponse
@@ -66,6 +71,9 @@ _SENSITIVE_AREAS: frozenset[str] = _CREDENTIAL_SEGMENTS | {
     "settings",
     "wp-admin",
 }
+
+_EXPIRY_WARNING_DAYS = 14
+_EXPIRY_URGENT_DAYS = 3
 
 
 class PlainHttpTargetCheck(BaseCheck):
@@ -233,8 +241,60 @@ def _sensitive_path_name(url: str) -> str | None:
     return next((segment for segment in segments if segment in _CREDENTIAL_SEGMENTS), None)
 
 
+class CertificateExpiryCheck(BaseCheck):
+    check_id = "TLS-004"
+    name = "TLS certificate expires soon"
+    description = (
+        "Checks whether the server's TLS certificate is close to its expiry date. Once it "
+        "expires, browsers block access to the site with a security warning."
+    )
+    owasp = OWASP_A04
+    detection_method = DetectionMethod.passive_tls
+
+    def run(self, response: HttpResponse) -> list[Finding]:
+        expires_at = response.tls.certificate_expires_at if response.tls else None
+        if expires_at is None:
+            return []
+        remaining = expires_at - datetime.now(tz=UTC)
+        days = max(0, math.ceil(remaining.total_seconds() / 86400))
+        if days > _EXPIRY_WARNING_DAYS:
+            return []
+
+        return [
+            self._finding(
+                response,
+                title="TLS certificate expires soon",
+                description=(
+                    f"The TLS certificate expires within {days} day(s). When it does, browsers "
+                    "and API clients will refuse to connect, and users who click through the "
+                    "warning can no longer tell the real site from an interception attempt."
+                ),
+                severity=Severity.medium if days <= _EXPIRY_URGENT_DAYS else Severity.low,
+                component="TLS certificate",
+                cwe_ids=[298],
+                summary=f"The certificate is valid until {expires_at:%Y-%m-%d %H:%M} UTC.",
+                observed=f"Expires {expires_at:%Y-%m-%d}",
+                expected=f"More than {_EXPIRY_WARNING_DAYS} days of remaining validity",
+                remediation=(
+                    "Renew the certificate now, and automate renewal with an ACME client "
+                    "such as Certbot or your hosting provider's managed certificates.\n"
+                    "Monitor expiry dates separately, so that a failed renewal is noticed."
+                ),
+                references=[
+                    "https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html",
+                    "https://letsencrypt.org/docs/integration-guide/#when-to-renew",
+                ],
+                false_positive_notes=(
+                    "Short-lived certificates that renew automatically in their last days "
+                    "will trigger this check during normal operation."
+                ),
+            )
+        ]
+
+
 ALL_TLS_CHECKS: list[BaseCheck] = [
     PlainHttpTargetCheck(),
     MissingHttpsRedirectCheck(),
     SensitivePlainHttpPageCheck(),
+    CertificateExpiryCheck(),
 ]
