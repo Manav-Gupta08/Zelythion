@@ -30,7 +30,7 @@ It is grounded in the **OWASP Top 10:2025** taxonomy and produces structured, ev
 findings — not vague alerts. Every finding includes what was observed, where, why it
 matters, and how to fix it.
 
-- **What it is:** A CLI security scanner with 23 passive checks, real evidence, and honest confidence levels.
+- **What it is:** A CLI security scanner with 24 passive checks, real evidence, and honest confidence levels.
 - **What it is not:** A replacement for manual penetration testing, source-code review, or established commercial security scanners.
 
 ---
@@ -68,7 +68,7 @@ matters, and how to fix it.
 - **Secret Redaction**:
   - Cookie values, credentials in headers, tokens in URLs, and private keys are removed when a finding is created, before any report exists.
 
-- **Security Checks (23)**:
+- **Security Checks (24)**:
   - **Security Headers (OWASP A02:2025, HDR-004 A04:2025)**:
     - `HDR-001`: Missing Content-Security-Policy
     - `HDR-002`: Missing X-Content-Type-Options
@@ -100,6 +100,8 @@ matters, and how to fix it.
     - `LIB-001`: JavaScript library with known vulnerabilities, such as an old jQuery
   - **Cross-Origin Access (OWASP A01:2025)**:
     - `COR-001`: CORS headers that let untrusted origins read logged-in data
+  - **Exposed Secrets (OWASP A02:2025)**:
+    - `SEC-001`: Private key or access token of a well-known service in a page. Reports never contain the secret.
 
 - **Reporting**:
   - **Merged findings**: an issue that affects 40 pages is one finding that lists 40 URLs.
@@ -312,7 +314,8 @@ src/zelythion/
 │   ├── integrity.py      # SRI-001 (subresource integrity)
 │   ├── forms.py          # FRM-001 (password forms)
 │   ├── libraries.py      # LIB-001 (vulnerable JavaScript libraries)
-│   └── cors.py           # COR-001 (cross-origin access)
+│   ├── cors.py           # COR-001 (cross-origin access)
+│   └── secrets.py        # SEC-001 (exposed secrets)
 ├── reporting/
 │   ├── json_report.py    # JSON report generator
 │   ├── sarif_report.py   # SARIF report generator
@@ -329,7 +332,7 @@ For detailed architectural design decisions, see [docs/architecture.md](docs/arc
 
 - **[Security Model](docs/security-model.md)**: Details authorization gates, SSRF prevention, scope enforcement, and resource bounds.
 - **[Threat Model](docs/threat-model.md)**: Documents 9 threat scenarios, attack vectors, and implemented mitigations.
-- **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 23 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
+- **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 24 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
 - **[Testing Guide](docs/testing.md)**: Instructions for running unit tests, test coverage, and regression test suites.
 - **[Deployment Guide](docs/deployment.md)**: Hardened Docker setup, Kubernetes considerations, and CI/CD integration.
 - **[Vulnerability Disclosure](SECURITY.md)**: Responsible disclosure policy and reporting contacts.

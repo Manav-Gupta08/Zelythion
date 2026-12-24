@@ -9,6 +9,11 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `SEC-001`: private keys, and access tokens of well-known services, in pages. Reports name the kind
+  of secret, but never contain it. Such tokens are now also removed from all other evidence.
+
 ---
 
 ## [0.5.0] — 2026-12-25

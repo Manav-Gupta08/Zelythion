@@ -17,6 +17,7 @@ from collections.abc import Mapping
 
 __all__ = [
     "REDACTED_MARKER",
+    "SECRET_FORMATS",
     "SENSITIVE_QUERY_PARAMS",
     "SENSITIVE_REQUEST_HEADERS",
     "SENSITIVE_RESPONSE_HEADERS",
@@ -105,19 +106,74 @@ _URL_PARAM_RE = re.compile(r"([?&#;])([^=&#;?]+)=([^&#;]*)")
 _TEXT_PARAM_RE = re.compile(r"([?&#;])([^=&#;?\s\"'<>]+)=([^&#;\s\"'<>]*)")
 _URL_USERINFO_RE = re.compile(r"(https?://)[^/?#@\s]+@", re.IGNORECASE)
 
+# A token begins after a character that is not part of a word, or after an escaped one, as in
+# JSON (\n, ") and URLs (%3D).
+_START = r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u00[0-9a-fA-F]{2})|(?<=%[0-9a-fA-F]{2}))"
+_QUOTE = r"(?:\\{0,3}[\"']|&(?:quot|#3[49]);|\\u0022)?"
+_SLASH = r"\\{0,3}/"
+
+# Secrets that can be told by their format alone. SEC-001 reports them, and like all others
+# they are removed from evidence. Repetition is bounded, or cannot be entered twice.
+SECRET_FORMATS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kind, re.compile(pattern))
+    for kind, pattern in (
+        (
+            "private key",
+            r"-----BEGIN (?:[A-Z]{2,10} )?PRIVATE KEY-----(?:\s|\\{1,4}[rn]|<br ?/?>|[\"'+]){1,40}"
+            rf"(?P<secret>(?:[A-Za-z0-9+=]|{_SLASH}){{40}}"
+            r"(?:[A-Za-z0-9+/=\s\\]|<br ?/?>|[\"']\s{0,20}\+\s{0,20}[\"']){0,8000})",
+        ),
+        (
+            "AWS secret access key",
+            rf"(?i:secret_?access_?key){_QUOTE}\s{{0,5}}(?:=>|[:=>])\s{{0,5}}{_QUOTE}"
+            rf"(?P<secret>(?:[A-Za-z0-9+]|{_SLASH}){{40}})(?![A-Za-z0-9/+=])",
+        ),
+        (
+            "GitHub token",
+            rf"{_START}(?P<secret>ghs_[0-9]{{1,12}}_eyJ[\w-]{{10,1000}}(?:\.[\w-]{{10,2000}}){{2}}"
+            r"|gh[opsur]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59})"
+            r"(?![A-Za-z0-9])",
+        ),
+        (
+            "GitLab token",
+            rf"{_START}(?P<secret>gl(?:pat|dt|rt|ptt|cbt|oas|ft|agent|soat|imt|ffct)-[\w-]{{20,300}}"
+            r"(?:\.[0-9a-z]{2})?(?:\.[0-9a-z]{9})?)",
+        ),
+        (
+            "Slack token",
+            rf"{_START}(?P<secret>(?:(?:xoxe\.)?xox[abeprs]|xapp)-[0-9]{{1,15}}-[A-Za-z0-9-]{{20,300}})",
+        ),
+        (
+            "Slack webhook",
+            rf"(?P<secret>hooks\.slack\.com{_SLASH}services{_SLASH}T\w{{8,12}}{_SLASH}B\w{{8,12}}"
+            rf"{_SLASH}[A-Za-z0-9]{{24}})",
+        ),
+        ("Stripe secret key", rf"{_START}(?P<secret>[rs]k_live_[A-Za-z0-9]{{24,247}})"),
+        ("SendGrid API key", rf"{_START}(?P<secret>SG\.[\w-]{{22}}\.[\w-]{{43}})"),
+        ("npm token", rf"{_START}(?P<secret>npm_[A-Za-z0-9]{{36}})(?![A-Za-z0-9])"),
+        (
+            "Shopify token",
+            rf"{_START}(?P<secret>shp(?:at|ca|pa|ss)_[0-9a-fA-F]{{32}})(?![A-Za-z0-9])",
+        ),
+        (
+            "OpenAI API key",
+            rf"{_START}(?P<secret>sk-(?:(?:proj|svcacct|admin)-[\w-]{{40,250}}"
+            r"|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}))",
+        ),
+    )
+)
+
+# Up to the end marker or the end of the text, whatever is in between.
+_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)",
+    re.DOTALL,
+)
+
 # Patterns that match common secret-like values, with their replacements. Key
 # names are kept so that a reader can still tell what was redacted.
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(
-            r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?"
-            r"(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)",
-            re.DOTALL,
-        ),
-        REDACTED_MARKER,
-    ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), f"Bearer {REDACTED_MARKER}"),
-    (re.compile(r"\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"), REDACTED_MARKER),
+    (re.compile(r"\beyJ[\w-]{1,4000}\.[\w-]+(?:\.[\w-]*)?"), REDACTED_MARKER),
     (re.compile(r"\b(?:AKIA|ASIA|AROA)[A-Z0-9]{16}\b"), REDACTED_MARKER),
     (
         re.compile(
@@ -161,6 +217,11 @@ def _redact_param(match: re.Match[str]) -> str:
     return match.group(0)
 
 
+def _redact_secret(match: re.Match[str]) -> str:
+    start, end = (position - match.start() for position in match.span("secret"))
+    return f"{match[0][:start]}{REDACTED_MARKER}{match[0][end:]}"
+
+
 def redact_url_query_params(url: str) -> str:
     """
     Redact sensitive query parameter values and any embedded credentials.
@@ -177,6 +238,10 @@ def redact_url_query_params(url: str) -> str:
 def redact_text(text: str) -> str:
     """Redact secrets in free text and strip non-printable control characters."""
     text = _TEXT_PARAM_RE.sub(_redact_param, text)
+    # Whole private keys go first: the format below would remove only their beginning.
+    text = _PRIVATE_KEY_RE.sub(REDACTED_MARKER, text)
+    for _, secret_format in SECRET_FORMATS:
+        text = secret_format.sub(_redact_secret, text)
     for pattern, replacement in _SECRET_PATTERNS:
         text = pattern.sub(replacement, text)
     return _CONTROL_CHARS_RE.sub("", text)
@@ -189,7 +254,8 @@ def truncate(text: str, max_length: int) -> str:
 
 def display_url(url: str) -> str:
     """Return a quoted, redacted, and shortened URL for log and error messages."""
-    return repr(truncate(redact_url_query_params(url), 200))
+    # Redacted first, since a token that is cut in half has no format anymore.
+    return repr(truncate(redact_text(redact_url_query_params(url)), 200))
 
 
 def safe_excerpt(text: str, max_length: int = 2048) -> str:

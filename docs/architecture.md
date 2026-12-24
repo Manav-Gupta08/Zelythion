@@ -16,7 +16,8 @@ one direction:
        crawler.py   checks/ ──► Finding
             │        headers, csp, cookies,
             │        tls, disclosure, integrity,
-            │        forms, libraries, cors
+            │        forms, libraries, cors,
+            │        secrets
             ▼
       http_client.py ──► page.py  (HTML parsing)
             │    ▲
