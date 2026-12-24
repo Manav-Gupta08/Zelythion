@@ -1,14 +1,13 @@
 """
 Zelythion JSON report generation.
 
-Produces a deterministic, machine-readable JSON report from a ScanResult.
+Produces a machine-readable JSON report from a ScanResult.
 
 Design decisions:
-- Output is deterministic: findings are sorted by severity then check_id,
-  so diff-ing two reports is meaningful.
-- Sensitive data is redacted before serialisation via the same utilities
-  used by the HTTP client. Reports must never contain raw session tokens,
-  authorization headers, or credentials.
+- Findings are sorted by severity, then check ID and location, so that reports
+  of two scans can be compared.
+- Secrets are redacted by the finding models on construction. URLs and headers
+  are redacted once more here, as a final safety net.
 - A scan with zero findings is represented explicitly, not as an absent key.
 - Timestamps are always ISO-8601 UTC strings.
 - The schema version field allows consumers to detect breaking changes.
@@ -21,27 +20,12 @@ import json
 from datetime import datetime
 from typing import Any
 
-from zelythion.models import (
-    Evidence,
-    Finding,
-    HttpEvidence,
-    OWASPMapping,
-    ScanResult,
-    Severity,
-)
-from zelythion.utils import redact_url_query_params
+from zelythion.models import Evidence, Finding, HttpEvidence, OWASPMapping, ScanResult
+from zelythion.utils import redact_headers, redact_url_query_params
 
-# Increment when the JSON schema has a breaking change.
-REPORT_SCHEMA_VERSION = "1.0"
-
-# Severity order for deterministic sorting (most severe first).
-_SEVERITY_ORDER: dict[str, int] = {
-    Severity.critical: 0,
-    Severity.high: 1,
-    Severity.medium: 2,
-    Severity.low: 3,
-    Severity.info: 4,
-}
+# The major version changes when existing fields change meaning or are removed,
+# the minor version when fields are added.
+REPORT_SCHEMA_VERSION = "1.1"
 
 
 # ---------------------------------------------------------------------------
@@ -53,11 +37,6 @@ def generate_json_report(result: ScanResult, indent: int = 2) -> str:
     """
     Serialise a ScanResult to a JSON string.
 
-    The output is:
-    - Deterministic (sorted findings, sorted keys).
-    - Redacted (no credentials or secrets).
-    - Human-readable with the given indentation.
-
     Args:
         result: The completed scan result.
         indent: JSON indentation spaces (default 2).
@@ -65,8 +44,7 @@ def generate_json_report(result: ScanResult, indent: int = 2) -> str:
     Returns:
         JSON string. Never raises on a valid ScanResult.
     """
-    doc = _build_report_document(result)
-    return json.dumps(doc, indent=indent, ensure_ascii=False, sort_keys=False)
+    return json.dumps(_build_report_document(result), indent=indent, ensure_ascii=False)
 
 
 def generate_json_report_to_file(result: ScanResult, path: str, indent: int = 2) -> None:
@@ -93,17 +71,13 @@ def generate_json_report_to_file(result: ScanResult, path: str, indent: int = 2)
 
 def _build_report_document(result: ScanResult) -> dict[str, Any]:
     """Build the top-level report dictionary."""
-    sorted_findings = sorted(
-        result.findings,
-        key=lambda f: (_SEVERITY_ORDER.get(f.severity, 99), f.check_id),
-    )
-
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
         "scan_id": result.scan_id,
         "scanner_version": result.scanner_version,
         "target": redact_url_query_params(result.target),
         "scan_profile": result.scan_profile,
+        "status": result.status.value,
         "started_at": _fmt_dt(result.started_at),
         "completed_at": _fmt_dt(result.completed_at),
         "duration_seconds": round(result.stats.duration_seconds, 2),
@@ -111,7 +85,7 @@ def _build_report_document(result: ScanResult) -> dict[str, Any]:
         "cancelled": result.cancelled,
         "stats": _serialise_stats(result),
         "summary": _build_summary(result),
-        "findings": [_serialise_finding(f) for f in sorted_findings],
+        "findings": [_serialise_finding(f) for f in result.sorted_findings()],
         "errors": result.errors,
         "coverage_limitations": result.coverage_limitations,
     }
@@ -128,10 +102,9 @@ def _serialise_stats(result: ScanResult) -> dict[str, Any]:
 
 
 def _build_summary(result: ScanResult) -> dict[str, Any]:
-    counts = result.summary_counts()
     return {
         "total_findings": len(result.findings),
-        "by_severity": counts,
+        "by_severity": result.summary_counts(),
     }
 
 
@@ -148,6 +121,7 @@ def _serialise_finding(f: Finding) -> dict[str, Any]:
         "owasp": _serialise_owasp(f.owasp),
         "cwe_ids": f.cwe_ids,
         "affected_url": redact_url_query_params(f.affected_url),
+        "additional_urls": [redact_url_query_params(url) for url in f.additional_urls],
         "affected_component": f.affected_component,
         "evidence": _serialise_evidence(f.evidence),
         "remediation": f.remediation,
@@ -185,25 +159,13 @@ def _serialise_http_evidence(http: HttpEvidence | None) -> dict[str, Any] | None
         "url": redact_url_query_params(http.url),
         "method": http.method,
         "status_code": http.status_code,
-        "request_headers": _redact_headers(http.request_headers),
-        "response_headers": _redact_headers(http.response_headers),
+        "request_headers": redact_headers(http.request_headers),
+        "response_headers": redact_headers(http.response_headers),
         "response_excerpt": http.response_excerpt,
         "response_time_ms": (
             round(http.response_time_ms, 2) if http.response_time_ms is not None else None
         ),
     }
-
-
-def _redact_headers(headers: dict[str, str]) -> dict[str, str]:
-    """Re-apply header redaction at serialisation time as a final safety net."""
-    from zelythion.http_client import (
-        REDACTED_MARKER,
-        SENSITIVE_REQUEST_HEADERS,
-        SENSITIVE_RESPONSE_HEADERS,
-    )
-
-    sensitive = SENSITIVE_REQUEST_HEADERS | SENSITIVE_RESPONSE_HEADERS
-    return {k: (REDACTED_MARKER if k.lower() in sensitive else v) for k, v in headers.items()}
 
 
 def _fmt_dt(dt: datetime | None) -> str | None:

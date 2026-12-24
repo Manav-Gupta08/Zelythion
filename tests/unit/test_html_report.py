@@ -15,6 +15,9 @@ Tests verify:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
 
 from zelythion import __version__
 from zelythion.models import (
@@ -22,12 +25,17 @@ from zelythion.models import (
     DetectionMethod,
     Evidence,
     Finding,
+    HttpEvidence,
     OWASPMapping,
     ScanResult,
     ScanStats,
     Severity,
 )
-from zelythion.reporting.html_report import generate_html_report
+from zelythion.reporting.html_report import (
+    _fmt_duration,
+    generate_html_report,
+    generate_html_report_to_file,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -284,3 +292,83 @@ class TestNoExternalDependencies:
         """Reports should not be indexed by search engines."""
         report = generate_html_report(_minimal_result())
         assert "noindex" in report
+
+    def test_policy_blocks_scripts_and_network_access(self) -> None:
+        report = generate_html_report(_minimal_result())
+        assert "Content-Security-Policy" in report
+        assert "default-src 'none'" in report
+
+
+# ---------------------------------------------------------------------------
+# Optional sections
+# ---------------------------------------------------------------------------
+
+
+class TestOptionalSections:
+    def _finding_with(self, **updates: object) -> Finding:
+        return _make_finding().model_copy(update=updates)
+
+    def test_additional_urls_listed_and_escaped(self) -> None:
+        urls = ["https://example.com/a", "https://example.com/<script>"]
+        report = generate_html_report(
+            _minimal_result(findings=[self._finding_with(additional_urls=urls)])
+        )
+        assert "Also affects 2 other page(s)" in report
+        assert "https://example.com/&lt;script&gt;" in report
+
+    def test_long_url_lists_shortened(self) -> None:
+        urls = [f"https://example.com/{n}" for n in range(60)]
+        report = generate_html_report(
+            _minimal_result(findings=[self._finding_with(additional_urls=urls)])
+        )
+        assert "https://example.com/49<" in report
+        assert "https://example.com/50<" not in report
+        assert "and 10 more" in report
+
+    def test_http_evidence_component_and_notes_rendered(self) -> None:
+        evidence = Evidence(
+            summary="Seen.",
+            http=HttpEvidence(url="https://example.com/x", status_code=418, response_time_ms=12.34),
+        )
+        finding = self._finding_with(
+            evidence=evidence,
+            affected_component="<b>Server</b>",
+            false_positive_notes="Check <i>twice</i>.",
+            references=["https://example.com/ref", "javascript:alert(1)"],
+        )
+        report = generate_html_report(_minimal_result(findings=[finding]))
+        assert "418" in report
+        assert "12.3ms" in report
+        assert "&lt;b&gt;Server&lt;/b&gt;" in report
+        assert "Check &lt;i&gt;twice&lt;/i&gt;." in report
+        assert 'href="javascript:' not in report
+
+    def test_errors_and_limitations_rendered(self) -> None:
+        result = _minimal_result().model_copy(
+            update={"errors": ["<b>timeout</b>"], "coverage_limitations": ["No JS."]}
+        )
+        report = generate_html_report(result)
+        assert "&lt;b&gt;timeout&lt;/b&gt;" in report
+        assert "No JS." in report
+
+    def test_failed_scan_is_not_presented_as_clean(self) -> None:
+        result = _minimal_result().model_copy(update={"stats": ScanStats()})
+        report = generate_html_report(result)
+        assert "nothing was assessed" in report
+        assert "No findings detected" not in report
+
+    @pytest.mark.parametrize(
+        ("seconds", "expected"),
+        [(0.04, "0.0s"), (59.94, "59.9s"), (59.97, "1m 0s"), (119.7, "2m 0s"), (150.2, "2m 30s")],
+    )
+    def test_duration_formatting(self, seconds: float, expected: str) -> None:
+        assert _fmt_duration(seconds) == expected
+
+    def test_detection_method_label(self) -> None:
+        finding = self._finding_with(detection_method=DetectionMethod.passive_tls)
+        assert "Passive TLS" in generate_html_report(_minimal_result(findings=[finding]))
+
+    def test_file_written(self, tmp_path: Path) -> None:
+        path = tmp_path / "report.html"
+        generate_html_report_to_file(_minimal_result(), str(path))
+        assert path.read_text(encoding="utf-8") == generate_html_report(_minimal_result())

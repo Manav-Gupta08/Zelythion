@@ -12,8 +12,10 @@ Security requirements for this module:
 - No iframes or object elements.
 - CSS is self-contained — no external font or stylesheet CDN requests that could
   leak report metadata to third parties.
-- Redaction is applied at the data layer (via generate_json_report internals)
-  before HTML rendering; this module adds a final escaping pass.
+- Secrets are redacted by the finding models on construction, before anything
+  reaches this module.
+- A Content-Security-Policy in the report blocks scripts and network requests,
+  as a second line of defence should any escaping ever be missed.
 
 Design decisions:
 - Single-file output: the report is entirely self-contained (no external
@@ -21,7 +23,7 @@ Design decisions:
 - Findings are sorted by severity (critical→info) then check_id.
 - The report includes a disclaimer that absence of findings is not proof of
   security.
-- All timestamps are UTC ISO-8601.
+- All timestamps are UTC.
 """
 
 from __future__ import annotations
@@ -33,10 +35,11 @@ from typing import Any
 
 from zelythion import __version__
 from zelythion.models import (
-    Confidence,
+    DetectionMethod,
     Finding,
     OWASPMapping,
     ScanResult,
+    ScanStatus,
     Severity,
 )
 from zelythion.utils import redact_url_query_params
@@ -44,29 +47,17 @@ from zelythion.utils import redact_url_query_params
 # Increment when the HTML schema changes significantly.
 REPORT_SCHEMA_VERSION = "1.0"
 
-# Severity colours for CSS classes.
-_SEVERITY_CSS: dict[str, str] = {
-    Severity.critical: "sev-critical",
-    Severity.high: "sev-high",
-    Severity.medium: "sev-medium",
-    Severity.low: "sev-low",
-    Severity.info: "sev-info",
+_STATUS_LABEL: dict[ScanStatus, str] = {
+    ScanStatus.complete: "Complete",
+    ScanStatus.timed_out: "Timed out (partial results)",
+    ScanStatus.cancelled: "Cancelled (partial results)",
+    ScanStatus.failed: "Failed",
 }
 
-_SEVERITY_ORDER: dict[str, int] = {
-    Severity.critical: 0,
-    Severity.high: 1,
-    Severity.medium: 2,
-    Severity.low: 3,
-    Severity.info: 4,
-}
+_REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
 
-_CONFIDENCE_LABEL: dict[str, str] = {
-    Confidence.confirmed: "Confirmed",
-    Confidence.probable: "Probable",
-    Confidence.tentative: "Tentative",
-    Confidence.informational: "Informational",
-}
+# URLs listed per finding before the rest are summarised as a count.
+_MAX_LISTED_URLS = 50
 
 
 # ---------------------------------------------------------------------------
@@ -125,21 +116,18 @@ def _fmt_dt(dt: datetime | None) -> str:
 
 
 def _fmt_duration(seconds: float) -> str:
-    if seconds < 60:
+    if round(seconds, 1) < 60:
         return f"{seconds:.1f}s"
-    mins = int(seconds) // 60
-    secs = seconds % 60
-    return f"{mins}m {secs:.0f}s"
+    minutes, remainder = divmod(round(seconds), 60)
+    return f"{minutes}m {remainder}s"
 
 
-def _severity_badge(severity: str) -> str:
-    css = _SEVERITY_CSS.get(severity, "sev-info")
-    return f'<span class="badge {css}">{_e(severity.upper())}</span>'
+def _fmt_detection_method(method: DetectionMethod) -> str:
+    return method.value.replace("_", " ").title().replace("Tls", "TLS")
 
 
-def _confidence_badge(confidence: str) -> str:
-    label = _CONFIDENCE_LABEL.get(confidence, confidence.title())
-    return f'<span class="badge conf-badge">{_e(label)}</span>'
+def _severity_badge(severity: Severity) -> str:
+    return f'<span class="badge sev-{severity.value}">{severity.value.upper()}</span>'
 
 
 def _render_owasp(owasp: OWASPMapping | None) -> str:
@@ -171,8 +159,23 @@ def _render_references(refs: list[str]) -> str:
     return "<br>".join(items)
 
 
+def _render_additional_urls(urls: list[str]) -> str:
+    if not urls:
+        return ""
+    items = "".join(
+        f"<li><code>{_e(redact_url_query_params(url))}</code></li>"
+        for url in urls[:_MAX_LISTED_URLS]
+    )
+    if len(urls) > _MAX_LISTED_URLS:
+        items += f"<li>and {len(urls) - _MAX_LISTED_URLS} more</li>"
+    return f"""
+            <details class="finding-section">
+                <summary>Also affects {len(urls)} other page(s)</summary>
+                <ul class="url-list">{items}</ul>
+            </details>"""
+
+
 def _render_finding_card(f: Finding, index: int) -> str:
-    sev_css = _SEVERITY_CSS.get(f.severity, "sev-info")
     safe_url = _e(redact_url_query_params(f.affected_url))
     evidence = f.evidence
 
@@ -221,11 +224,11 @@ def _render_finding_card(f: Finding, index: int) -> str:
         )
 
     return f"""
-    <div class="finding-card {sev_css}-border" id="finding-{index}">
+    <div class="finding-card sev-{f.severity.value}-border" id="finding-{index}">
         <div class="finding-header">
             <div class="finding-title-row">
                 {_severity_badge(f.severity)}
-                {_confidence_badge(f.confidence)}
+                <span class="badge conf-badge">{_e(f.confidence.value.title())}</span>
                 <span class="finding-check-id">{_e(f.check_id)}</span>
                 <h3 class="finding-title">{_e(f.title)}</h3>
             </div>
@@ -246,6 +249,7 @@ def _render_finding_card(f: Finding, index: int) -> str:
                 <p class="evidence-summary">{_e(evidence.summary)}</p>
                 {evidence_html}
             </div>
+            {_render_additional_urls(f.additional_urls)}
 
             <div class="finding-section">
                 <h4>Remediation</h4>
@@ -263,7 +267,7 @@ def _render_finding_card(f: Finding, index: int) -> str:
                 </div>
                 <div>
                     <h4>Detection Method</h4>
-                    <p>{_e(f.detection_method.value.replace("_", " ").title())}</p>
+                    <p>{_e(_fmt_detection_method(f.detection_method))}</p>
                 </div>
             </div>
 
@@ -278,36 +282,34 @@ def _render_finding_card(f: Finding, index: int) -> str:
 
 def _render_summary_row(severity: str, count: int) -> str:
     if count == 0:
-        return f'<tr><td class="sev-label">{_e(severity.title())}</td><td>0</td></tr>'
-    css = _SEVERITY_CSS.get(severity, "sev-info")
+        return f'<tr><td class="sev-label">{severity.title()}</td><td>0</td></tr>'
     return (
-        f'<tr class="{css}-row">'
-        f'<td class="sev-label">{_e(severity.title())}</td>'
+        f'<tr class="sev-{severity}-row">'
+        f'<td class="sev-label">{severity.title()}</td>'
         f"<td><strong>{count}</strong></td>"
         f"</tr>"
     )
 
 
-def _render_report(result: ScanResult) -> str:
-    sorted_findings = sorted(
-        result.findings,
-        key=lambda f: (_SEVERITY_ORDER.get(f.severity, 99), f.check_id),
-    )
+def _render_findings(result: ScanResult) -> str:
+    if result.findings:
+        return "\n".join(
+            _render_finding_card(finding, index)
+            for index, finding in enumerate(result.sorted_findings())
+        )
+    if result.status == ScanStatus.failed:
+        return (
+            '<div class="no-findings scan-failed">'
+            "<p>No page could be retrieved, so nothing was assessed.</p></div>"
+        )
+    return '<div class="no-findings"><p>✓ No findings detected.</p></div>'
 
+
+def _render_report(result: ScanResult) -> str:
     counts = result.summary_counts()
     total = len(result.findings)
     safe_target = _e(redact_url_query_params(result.target))
-    scan_status = "Complete"
-    if result.timed_out:
-        scan_status = "Timed out"
-    elif result.cancelled:
-        scan_status = "Cancelled"
-
-    findings_html = (
-        "\n".join(_render_finding_card(f, i) for i, f in enumerate(sorted_findings))
-        if sorted_findings
-        else '<div class="no-findings"><p>✓ No findings detected.</p></div>'
-    )
+    findings_html = _render_findings(result)
 
     errors_html = ""
     if result.errors:
@@ -328,8 +330,7 @@ def _render_report(result: ScanResult) -> str:
         </section>"""
 
     summary_rows = "\n".join(
-        _render_summary_row(sev, counts.get(sev, 0))
-        for sev in ["critical", "high", "medium", "low", "info"]
+        _render_summary_row(severity, count) for severity, count in counts.items()
     )
 
     return f"""<!DOCTYPE html>
@@ -338,6 +339,8 @@ def _render_report(result: ScanResult) -> str:
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex, nofollow">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="{_REPORT_CSP}">
     <title>Zelythion Scan Report — {safe_target}</title>
     <style>
         *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
@@ -560,6 +563,13 @@ def _render_report(result: ScanResult) -> str:
             box-shadow: 0 1px 3px rgba(0,0,0,0.08);
         }}
 
+        .scan-failed {{ color: #b91c1c; }}
+
+        /* Additional URLs */
+        summary {{ cursor: pointer; font-size: 13px; color: #475569; }}
+        .url-list {{ padding: 8px 0 0 20px; }}
+        .url-list li {{ margin-bottom: 4px; }}
+
         /* Errors and limitations */
         .error-list, .limitations-list {{
             background: white;
@@ -614,7 +624,7 @@ def _render_report(result: ScanResult) -> str:
         </div>
         <div class="header-meta-item">
             <span class="label">Status</span>
-            <span class="value">{_e(scan_status)}</span>
+            <span class="value">{_STATUS_LABEL[result.status]}</span>
         </div>
         <div class="header-meta-item">
             <span class="label">Requests</span>
@@ -629,7 +639,7 @@ def _render_report(result: ScanResult) -> str:
 
 <main class="report-container">
     <div class="disclaimer">
-        <strong>⚠ Authorization & Limitation Notice</strong>
+        <strong>⚠ Authorization &amp; Limitation Notice</strong>
         This report was produced by Zelythion for authorized security testing only.
         A scan with no findings does not guarantee the target is secure — coverage
         is limited to passive observable checks. Active testing, authenticated
@@ -644,19 +654,19 @@ def _render_report(result: ScanResult) -> str:
                 <div class="label">Total Findings</div>
             </div>
             <div class="summary-card">
-                <div class="count" style="color:#dc2626">{counts.get("critical", 0)}</div>
+                <div class="count" style="color:#dc2626">{counts["critical"]}</div>
                 <div class="label">Critical</div>
             </div>
             <div class="summary-card">
-                <div class="count" style="color:#ea580c">{counts.get("high", 0)}</div>
+                <div class="count" style="color:#ea580c">{counts["high"]}</div>
                 <div class="label">High</div>
             </div>
             <div class="summary-card">
-                <div class="count" style="color:#d97706">{counts.get("medium", 0)}</div>
+                <div class="count" style="color:#d97706">{counts["medium"]}</div>
                 <div class="label">Medium</div>
             </div>
             <div class="summary-card">
-                <div class="count" style="color:#059669">{counts.get("low", 0)}</div>
+                <div class="count" style="color:#059669">{counts["low"]}</div>
                 <div class="label">Low</div>
             </div>
         </div>
