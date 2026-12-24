@@ -85,6 +85,10 @@ causes: missing security headers, directory listings, and stack traces shown to 
 | TLS-003 | Sensitive path (login, admin, payment) served over HTTP | Passive | Probable | CWE-319, CWE-311, CWE-522 | ✅ |
 | DSC-004 | Mixed content — HTTP resources on HTTPS page | Passive | Probable | CWE-319, CWE-829 | ✅ |
 | TLS-004 | TLS certificate expires within 14 days | Passive | Confirmed | CWE-298 | ✅ |
+| FRM-001 | Form that sends a password in the URL, or unencrypted from an HTTPS page | Passive | Confirmed (unencrypted), Probable or Tentative (URL) | CWE-598, CWE-319, CWE-523 | ✅ |
+
+FRM-001 has tentative confidence if a form has no `method`: browsers then use GET, but a script may
+handle the form instead.
 
 TLS-001 and TLS-002 also run against port 80 of HTTPS targets. A certificate that is already
 expired, untrusted, or issued for another host is not a finding: it stops the scan with a TLS
@@ -165,14 +169,14 @@ that passive observation rarely triggers.
 | A01 Broken Access Control | 0 | 3 | Many |
 | A02 Security Misconfiguration | 13 | 0 | Few |
 | A03 Software Supply Chain Failures | 0 | 1 | Most |
-| A04 Cryptographic Failures | 6 | 0 | TLS internals |
+| A04 Cryptographic Failures | 7 | 0 | TLS internals |
 | A05 Injection | 0 | 3 | Many |
 | A06 Insecure Design | 0 | 0 | Most |
 | A07 Authentication Failures | 0 (partial via CKI-001, CKI-002, TLS-003) | 2 | Many |
 | A08 Software or Data Integrity Failures | 1 | 0 | Most |
 | A09 Security Logging and Alerting Failures | 0 | 0 | All |
 | A10 Mishandling of Exceptional Conditions | 0 (partial via DSC-002) | 0 | Most |
-| **Total** | **20** | **9** | — |
+| **Total** | **21** | **9** | — |
 
 ---
 

@@ -56,6 +56,16 @@ class PageResource:
     has_integrity: bool = False
 
 
+@dataclass(frozen=True)
+class PasswordForm:
+    """A form with a password field that browsers send along."""
+
+    action: str
+    """As written in the page. Empty if the form is submitted to the page itself."""
+    method: str
+    """One of "get", "post", and "dialog", or empty if there is no method attribute."""
+
+
 @dataclass
 class HtmlPage:
     """The parts of an HTML document that the scanner is interested in."""
@@ -65,6 +75,7 @@ class HtmlPage:
     resources: list[PageResource] = field(default_factory=list)
     meta_policies: list[str] = field(default_factory=list)
     """Content-Security-Policies declared in <meta> tags."""
+    password_forms: list[PasswordForm] = field(default_factory=list)
     referrer_policies: list[str] = field(default_factory=list)
     """Contents of <meta name="referrer"> tags. The last valid one applies."""
 
@@ -90,6 +101,7 @@ class HtmlPage:
             links=list(dict.fromkeys([*self.links, *rendered.links])),
             resources=list(dict.fromkeys([*self.resources, *rendered.resources])),
             meta_policies=list(dict.fromkeys([*self.meta_policies, *rendered.meta_policies])),
+            password_forms=list(dict.fromkeys([*self.password_forms, *rendered.password_forms])),
             referrer_policies=[*self.referrer_policies, *rendered.referrer_policies],
         )
 
@@ -98,9 +110,32 @@ class _PageParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.page = HtmlPage()
+        self._forms: list[tuple[str | None, PasswordForm]] = []  # With their IDs.
+        self._templates = 0  # Depth of <template>, whose content is not part of the page.
+        self._open_form: int | None = None  # Index of the form that is not closed yet.
+        self._password_owners: list[int | str] = []  # Index or ID of the forms.
+
+    def finish(self) -> HtmlPage:
+        """Return the page, once everything has been fed."""
+        by_id: dict[str | None, int] = {}
+        for index, (form_id, _) in enumerate(self._forms):
+            by_id.setdefault(form_id, index)
+        owners = {by_id.get(o) if isinstance(o, str) else o for o in self._password_owners}
+        self.page.password_forms = [
+            form for index, (_, form) in enumerate(self._forms) if index in owners
+        ]
+        return self.page
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(reversed(attrs))  # The first of several equal names counts.
+        if tag == "template":
+            self._templates += 1
+        elif self._templates:
+            pass
+        elif tag == "form":
+            self._open(attributes)
+        elif tag == "input":
+            self._add_password(attributes)
         if tag in _RESOURCE_ATTRIBUTES:
             self._add_resource(tag, attributes.get(_RESOURCE_ATTRIBUTES[tag]), attributes)
             if tag in ("img", "source"):
@@ -125,6 +160,32 @@ class _PageParser(HTMLParser):
                 self.page.meta_policies.append(attributes.get("content") or "")
             elif (attributes.get("name") or "").lower() == "referrer":
                 self.page.referrer_policies.append(attributes.get("content") or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "template":
+            self._templates = max(0, self._templates - 1)
+        elif tag == "form" and not self._templates:
+            self._open_form = None
+
+    def _open(self, attributes: dict[str, str | None]) -> None:
+        if self._open_form is not None:
+            return  # Browsers ignore a form inside another one.
+        method = attributes.get("method")
+        if method is not None:
+            method = method.lower()
+            method = method if method in ("post", "dialog") else "get"
+        form = PasswordForm((attributes.get("action") or "").strip(), method or "")
+        self._open_form = len(self._forms)
+        self._forms.append((attributes.get("id"), form))
+
+    def _add_password(self, attributes: dict[str, str | None]) -> None:
+        is_password = (attributes.get("type") or "").lower() == "password"
+        if not is_password or not attributes.get("name") or "disabled" in attributes:
+            return
+        if "form" in attributes:
+            self._password_owners.append(attributes["form"] or "")
+        elif self._open_form is not None:
+            self._password_owners.append(self._open_form)
 
     def _add_link(self, href: str | None) -> None:
         href = (href or "").strip()
@@ -175,4 +236,4 @@ def parse_html(html: str) -> HtmlPage:
         # html.parser raises on a few malformed declarations. What was collected
         # up to that point is still useful.
         logger.debug("HTML parsing stopped early: %s", exc)
-    return parser.page
+    return parser.finish()

@@ -10,6 +10,7 @@ from zelythion.checks.base import BaseCheck
 from zelythion.checks.cookies import ALL_COOKIE_CHECKS
 from zelythion.checks.csp import ALL_CSP_CHECKS
 from zelythion.checks.disclosure import ALL_DISCLOSURE_CHECKS
+from zelythion.checks.forms import ALL_FORM_CHECKS
 from zelythion.checks.headers import ALL_HEADER_CHECKS
 from zelythion.checks.integrity import ALL_INTEGRITY_CHECKS
 from zelythion.checks.tls import ALL_TLS_CHECKS
@@ -21,6 +22,7 @@ ALL_CHECKS: tuple[BaseCheck, ...] = (
     *ALL_TLS_CHECKS,
     *ALL_DISCLOSURE_CHECKS,
     *ALL_INTEGRITY_CHECKS,
+    *ALL_FORM_CHECKS,
 )
 
 __all__ = [
@@ -28,6 +30,7 @@ __all__ = [
     "ALL_COOKIE_CHECKS",
     "ALL_CSP_CHECKS",
     "ALL_DISCLOSURE_CHECKS",
+    "ALL_FORM_CHECKS",
     "ALL_HEADER_CHECKS",
     "ALL_INTEGRITY_CHECKS",
     "ALL_TLS_CHECKS",

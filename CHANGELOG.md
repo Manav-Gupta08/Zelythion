@@ -11,6 +11,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `FRM-001`: forms that send a password in the URL, or unencrypted from an HTTPS page.
 - Settings files, with `--config`. They do not accept credentials, or the options that confirm
   authorization or lower a protection.
 - SARIF reports, with `--format sarif` or an output file that ends in `.sarif`, for GitHub code
