@@ -1,8 +1,9 @@
 """
 Zelythion error types.
 
-Centralised exception hierarchy so callers can catch at the right granularity
-without importing from scattered modules.
+Every exception the scanner raises on purpose derives from ZelythionError, so
+callers can catch at the right granularity without importing from scattered
+modules.
 """
 
 from __future__ import annotations
@@ -13,10 +14,21 @@ class ZelythionError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Scope / destination errors (re-exported from scope.py for convenience)
+# Scope / destination errors
 # ---------------------------------------------------------------------------
 
-from zelythion.scope import PrivateDestinationError, SchemeError, ScopeError  # noqa: E402, F401
+
+class ScopeError(ZelythionError):
+    """A URL failed scope or safety validation."""
+
+
+class PrivateDestinationError(ScopeError):
+    """A URL references, or resolves to, a private or reserved destination."""
+
+
+class SchemeError(ScopeError):
+    """The URL scheme is not permitted."""
+
 
 # ---------------------------------------------------------------------------
 # HTTP / network errors
@@ -52,8 +64,8 @@ class RedirectOutOfScopeError(HttpClientError, ScopeError):
 
 
 class DecompressionError(HttpClientError):
-    """Response decompression failed or exceeded limits."""
+    """The response body could not be decompressed."""
 
 
-class ScanCancelledError(ZelythionError):
-    """The scan was cancelled by the operator."""
+class RequestBudgetExceededError(HttpClientError):
+    """The scan has used up its max_requests budget."""

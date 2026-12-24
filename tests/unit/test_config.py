@@ -81,3 +81,13 @@ class TestScanConfig:
     def test_requests_per_second_bounds(self) -> None:
         with pytest.raises(ValidationError):
             ScanConfig(target="https://example.com", requests_per_second=100.0)
+
+    def test_connect_timeout_follows_a_short_timeout(self) -> None:
+        assert ScanConfig(target="https://example.com", timeout=2).connect_timeout == 2.0
+        assert ScanConfig(target="https://example.com", timeout=60).connect_timeout == 5.0
+
+    def test_tls_verification_can_only_be_disabled_in_lab_mode(self) -> None:
+        with pytest.raises(ValidationError, match="lab_mode"):
+            ScanConfig(target="https://example.com", verify_tls=False)
+        cfg = ScanConfig(target="http://localhost", verify_tls=False, lab_mode=True)
+        assert cfg.verify_tls is False

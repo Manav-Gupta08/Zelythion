@@ -233,3 +233,131 @@ class TestScopeEnforcement:
         scope = ScopeSpec(allowed_hosts=frozenset({"192.168.1.1"}))
         with pytest.raises(PrivateDestinationError):
             validator.validate_url_in_scope("https://192.168.1.1/", scope)
+
+    def test_default_port_target_allows_http_and_https_only(
+        self, validator: ScopeValidator
+    ) -> None:
+        scope = validator.build_scope_from_target("https://example.com/")
+        assert validator.validate_url_in_scope("http://example.com/", scope)
+        assert validator.validate_url_in_scope("https://example.com:443/", scope)
+        with pytest.raises(ScopeError, match="allowed ports"):
+            validator.validate_url_in_scope("http://example.com:8080/", scope)
+
+    def test_custom_port_target_allows_that_port_only(self, validator: ScopeValidator) -> None:
+        scope = validator.build_scope_from_target("https://example.com:8443/")
+        assert validator.validate_url_in_scope("https://example.com:8443/x", scope)
+        with pytest.raises(ScopeError):
+            validator.validate_url_in_scope("https://example.com/", scope)
+
+
+# ---------------------------------------------------------------------------
+# Alternative spellings of blocked destinations
+# ---------------------------------------------------------------------------
+
+
+class TestObfuscatedDestinations:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://2130706433/",  # 127.0.0.1 as a decimal integer
+            "http://0x7f000001/",  # ... in hexadecimal
+            "http://0177.0.0.1/",  # ... with an octal part
+            "http://127.1/",  # ... in short form
+            "http://[::ffff:127.0.0.1]/",  # ... mapped into IPv6
+            "http://[64:ff9b::7f00:1]/",  # ... through NAT64
+            "http://[2002:7f00:1::]/",  # ... through 6to4
+            "http://localhost./",
+            "http://app.localhost/",
+            "http://100.64.0.1/",  # Carrier-grade NAT
+            "http://metadata/",
+            "http://0.0.0.0/",
+        ],
+    )
+    def test_rejected(self, validator: ScopeValidator, url: str) -> None:
+        with pytest.raises(PrivateDestinationError):
+            validator.validate_target_url(url)
+
+    def test_public_address_through_nat64_accepted(self, validator: ScopeValidator) -> None:
+        assert validator.validate_target_url("http://[64:ff9b::808:808]/")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://user:Secret1@example.com/",  # pragma: allowlist secret
+            "https://example.com@evil.com/",
+            "https://example.com\\@evil.com/",
+            "https://example.com\\.evil.com/",
+            "https://exa mple.com/",
+            "https://example.com:99999/",
+            "https://example.com:port/",
+            "https://[::1/",
+        ],
+    )
+    def test_ambiguous_or_malformed_authority_rejected(
+        self, validator: ScopeValidator, url: str
+    ) -> None:
+        with pytest.raises(ScopeError) as error:
+            validator.validate_target_url(url)
+        assert "Secret1" not in str(error.value)
+
+
+# ---------------------------------------------------------------------------
+# Lab mode
+# ---------------------------------------------------------------------------
+
+
+class TestLabMode:
+    @pytest.mark.parametrize(
+        "url",
+        ["http://localhost:3000/", "http://127.0.0.1/", "http://192.168.1.10/", "http://[::1]/"],
+    )
+    def test_local_targets_accepted(self, url: str) -> None:
+        assert ScopeValidator(lab_mode=True).validate_target_url(url) == url
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://169.254.169.254/",
+            "http://169.254.1.1/",
+            "http://100.100.100.200/",
+            "http://[fd00:ec2::254]/",
+            "http://metadata.google.internal/",
+            "http://0.0.0.0/",
+            "http://224.0.0.1/",
+            "http://2852039166/",  # 169.254.169.254 as a decimal integer
+        ],
+    )
+    def test_metadata_and_special_ranges_stay_blocked(self, url: str) -> None:
+        with pytest.raises(PrivateDestinationError):
+            ScopeValidator(lab_mode=True).validate_target_url(url)
+
+    def test_rejection_points_to_lab_mode_only_where_it_helps(
+        self, validator: ScopeValidator
+    ) -> None:
+        with pytest.raises(PrivateDestinationError, match="--lab-mode"):
+            validator.validate_target_url("http://10.0.0.1/")
+        with pytest.raises(PrivateDestinationError) as error:
+            validator.validate_target_url("http://169.254.169.254/")
+        assert "--lab-mode" not in str(error.value)
+
+
+# ---------------------------------------------------------------------------
+# Normalization
+# ---------------------------------------------------------------------------
+
+
+class TestNormalization:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("  HTTPS://Example.COM:443/Path?Q=A#frag ", "https://example.com/Path?Q=A"),
+            ("http://example.com:80", "http://example.com"),
+            ("https://example.com:/x", "https://example.com/x"),
+            ("https://example.com:80/", "https://example.com:80/"),
+            ("http://[2606:4700::1]:80/", "http://[2606:4700::1]/"),
+        ],
+    )
+    def test_equivalent_urls_normalize_alike(
+        self, validator: ScopeValidator, raw: str, expected: str
+    ) -> None:
+        assert validator.validate_target_url(raw) == expected

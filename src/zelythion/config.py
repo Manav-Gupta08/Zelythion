@@ -43,7 +43,6 @@ class ScanConfig(BaseModel):
     Validated configuration for a single scan run.
 
     All resource limits are bounded to prevent runaway scans.
-    Sensitive fields are excluded from repr and serialization.
     """
 
     model_config = {"frozen": True}
@@ -95,10 +94,10 @@ class ScanConfig(BaseModel):
         description="Per-request timeout in seconds.",
     )
     connect_timeout: float = Field(
-        default=5.0,
+        default_factory=lambda data: min(5.0, data.get("timeout", 5.0)),
         ge=1.0,
         le=30.0,
-        description="TCP connection timeout in seconds.",
+        description="TCP connection timeout in seconds (default 5, or timeout if lower).",
     )
     max_concurrency: int = Field(
         default=5,
@@ -136,11 +135,18 @@ class ScanConfig(BaseModel):
     )
 
     # --- Behaviour flags ---
+    lab_mode: bool = Field(
+        default=False,
+        description=(
+            "Permit loopback and private network targets, for scanning local test "
+            "environments. Cloud metadata endpoints stay blocked."
+        ),
+    )
     verify_tls: bool = Field(
         default=True,
         description=(
-            "Verify TLS certificates. Must not be disabled for production targets. "
-            "Disable only for isolated lab environments with self-signed certs."
+            "Verify TLS certificates. Can only be disabled in lab mode, for local "
+            "environments with self-signed certificates."
         ),
     )
     follow_redirects: bool = Field(
@@ -163,15 +169,9 @@ class ScanConfig(BaseModel):
         return stripped
 
     @model_validator(mode="after")
-    def active_requires_acknowledgement(self) -> ScanConfig:
-        """
-        Warn when active profile is configured without TLS verification.
-        This does not block the config but is validated here so that the
-        CLI can surface the warning before any requests are made.
-        """
-        if self.profile == ScanProfile.active and not self.verify_tls:
-            # Not an error — the user may be targeting a lab — but we record it.
-            pass
+    def unverified_tls_requires_lab_mode(self) -> ScanConfig:
+        if not self.verify_tls and not self.lab_mode:
+            raise ValueError("verify_tls can only be disabled together with lab_mode.")
         return self
 
     @model_validator(mode="after")
