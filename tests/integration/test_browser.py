@@ -9,6 +9,7 @@ in CI, where that would hide a broken setup.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import socket
@@ -456,6 +457,17 @@ class TestRenderer:
             response = client.get(TARGET)
             assert renderer.render([response]) == {}
         assert f"{TARGET}x" in response.page.links
+
+    def test_errors_of_abandoned_calls_are_not_printed(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async def abandon() -> None:
+            asyncio.get_running_loop().create_future().set_exception(RuntimeError("page closed"))
+
+        with _renderer(_Site({})) as renderer:
+            renderer._run(abandon(), 5)
+            gc.collect()
+        assert [record for record in caplog.records if record.name == "asyncio"] == []
 
     def test_browser_that_is_slow_to_open_pages(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from playwright.async_api import Browser, BrowserContext

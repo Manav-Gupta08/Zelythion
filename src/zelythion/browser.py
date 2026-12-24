@@ -167,6 +167,7 @@ class BrowserRenderer:
         # where they can still be dropped.
         self._slots = asyncio.Semaphore(config.max_concurrency)
         self._loop = asyncio.new_event_loop()
+        self._loop.set_exception_handler(_log_loop_error)
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._restart_lock = asyncio.Lock()
         self._playwright: Playwright | None = None
@@ -486,6 +487,11 @@ class BrowserRenderer:
         except Exception as exc:
             logger.debug("Request made by a page was not answered: %s", exc)
             return None
+
+
+def _log_loop_error(_: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """Log errors that nobody waits for, such as those of a page that was given up."""
+    logger.debug("In the browser's event loop: %s", context.get("exception") or context["message"])
 
 
 def _set_answer(answer: asyncio.Future[HttpResponse | None], response: HttpResponse | None) -> None:
