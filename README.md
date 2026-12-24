@@ -168,7 +168,21 @@ zelythion scan https://authorized-target.example/account --auth-header @login.tx
 
 # 8. Scan a site that is built with JavaScript
 zelythion scan https://authorized-target.example --render
+
+# 9. Fail only on findings that an earlier scan did not have
+zelythion scan https://authorized-target.example --baseline baseline.json --output report.json
 ```
+
+### Comparing With an Earlier Scan
+
+With `--baseline`, the report marks each finding as new or known and lists the ones that are no
+longer found. Only new findings affect the exit code, so a pipeline does not fail on problems that
+you already track. The baseline is a JSON report of the same site.
+
+A finding is known only if the baseline has it on every page that it affects, with at least the
+same severity. A known problem that spreads to another page therefore counts as new, and `new_urls`
+in the JSON report says where. Use the same options for both scans. To accept the current findings,
+keep the new report as the next baseline.
 
 ### Scanning Behind a Login
 
@@ -227,6 +241,8 @@ Options:
   -p, --profile [passive|active] Scan profile                       (default: passive)
   -f, --format  [text|json|html] Report format     (default: from --output, else text)
   -o, --output  PATH             Write the report to this file
+  --baseline    FILE             JSON report of an earlier scan. Findings that it already has
+                                 do not affect the exit code
   --depth       INTEGER          Maximum crawl depth (0-10)         (default: 2)
   --timeout     FLOAT            Request timeout in seconds (1-120) (default: 10)
   --max-pages   INTEGER          Maximum pages to crawl (1-500)     (default: 50)
@@ -264,6 +280,8 @@ Zelythion sets deterministic exit codes for automated build pipelines:
 - `10`: The target or configuration was rejected, or authorization was not confirmed.
 - `11`: The scan failed or stopped early, the login was not accepted, or the report could not be written.
 
+With `--baseline`, only new findings count for `1` and `2`.
+
 ---
 
 ## Architecture
@@ -282,6 +300,7 @@ src/zelythion/
 ├── scope.py              # URL validation, SSRF rules, scope allowlist
 ├── browser.py            # Runs the scripts of pages in a headless browser (optional)
 ├── page.py               # HTML parsing
+├── baseline.py           # Comparison with an earlier scan
 ├── models.py             # Finding, Evidence, ScanResult, and enumerations
 ├── errors.py             # Exception hierarchy
 ├── checks/

@@ -35,6 +35,7 @@ from typing import Any
 
 from zelythion import __version__
 from zelythion.models import (
+    BaselineComparison,
     DetectionMethod,
     Finding,
     OWASPMapping,
@@ -176,7 +177,31 @@ def _render_additional_urls(urls: list[str]) -> str:
             </details>"""
 
 
-def _render_finding_card(f: Finding, index: int) -> str:
+def _render_novelty(f: Finding, baseline: BaselineComparison | None) -> str:
+    if baseline is None:
+        return ""
+    label = "New" if f.id in baseline.new_urls else "Known"
+    return f'<span class="badge {label.lower()}-badge">{label}</span>'
+
+
+def _render_baseline(baseline: BaselineComparison, total: int) -> str:
+    new = len(baseline.new_urls)
+    items = "".join(
+        f"<li>{_severity_badge(f.severity)} {_e(f.check_id)} {_e(f.title)}: "
+        f"<code>{_e(redact_url_query_params(f.affected_url))}</code></li>"
+        for f in baseline.resolved
+    )
+    resolved = f"<p>No longer found:</p><ul class='url-list'>{items}</ul>" if items else ""
+    return f"""
+        <section class="report-section" id="baseline">
+            <h2>Compared With the Scan of {_fmt_dt(baseline.started_at)}</h2>
+            <p>{new} new finding(s), {total - new} known, {len(baseline.resolved)} no longer
+            found.</p>
+            {resolved}
+        </section>"""
+
+
+def _render_finding_card(f: Finding, index: int, baseline: BaselineComparison | None) -> str:
     safe_url = _e(redact_url_query_params(f.affected_url))
     evidence = f.evidence
 
@@ -230,6 +255,7 @@ def _render_finding_card(f: Finding, index: int) -> str:
             <div class="finding-title-row">
                 {_severity_badge(f.severity)}
                 <span class="badge conf-badge">{_e(f.confidence.value.title())}</span>
+                {_render_novelty(f, baseline)}
                 <span class="finding-check-id">{_e(f.check_id)}</span>
                 <h3 class="finding-title">{_e(f.title)}</h3>
             </div>
@@ -295,7 +321,7 @@ def _render_summary_row(severity: str, count: int) -> str:
 def _render_findings(result: ScanResult) -> str:
     if result.findings:
         return "\n".join(
-            _render_finding_card(finding, index)
+            _render_finding_card(finding, index, result.baseline)
             for index, finding in enumerate(result.sorted_findings())
         )
     if result.status == ScanStatus.failed:
@@ -311,6 +337,8 @@ def _render_report(result: ScanResult) -> str:
     total = len(result.findings)
     safe_target = _e(redact_url_query_params(result.target))
     findings_html = _render_findings(result)
+
+    baseline_html = _render_baseline(result.baseline, total) if result.baseline else ""
 
     errors_html = ""
     if result.errors:
@@ -458,6 +486,8 @@ def _render_report(result: ScanResult) -> str:
         .sev-low {{ background: #059669; color: white; }}
         .sev-info {{ background: #6b7280; color: white; }}
         .conf-badge {{ background: #e0e7ff; color: #4338ca; }}
+        .new-badge {{ background: #fce7f3; color: #be185d; }}
+        .known-badge {{ background: #f1f5f9; color: #475569; }}
 
         /* Finding cards */
         .finding-card {{
@@ -687,6 +717,8 @@ def _render_report(result: ScanResult) -> str:
             </table>
         </div>
     </section>
+
+    {baseline_html}
 
     <section class="report-section" id="findings">
         <h2>Findings ({total})</h2>

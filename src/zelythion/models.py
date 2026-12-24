@@ -388,6 +388,33 @@ class ScanStats(BaseModel):
     errors: int = Field(default=0, ge=0)
 
 
+class ResolvedFinding(BaseModel):
+    """A finding of the baseline that did not come up again."""
+
+    model_config = {"frozen": True}
+
+    check_id: str
+    title: Annotated[str, _safe_text(200)]
+    severity: Severity
+    affected_url: SafeUrl
+    affected_component: Annotated[str | None, _safe_text(200)] = None
+
+
+class BaselineComparison(BaseModel):
+    """How the findings of a scan differ from those of an earlier one."""
+
+    model_config = {"frozen": True}
+
+    scan_id: str = Field(description="ID of the baseline scan.")
+    started_at: datetime = Field(description="UTC start time of the baseline scan.")
+    new_urls: dict[str, list[SafeUrl]] = Field(
+        description="IDs of new findings, with the URLs where the baseline did not have them."
+    )
+    resolved: list[ResolvedFinding] = Field(
+        description="Findings that did not come up again. Empty if the scan is incomplete."
+    )
+
+
 class ScanResult(BaseModel):
     """
     Complete result of a scan run.
@@ -443,6 +470,10 @@ class ScanResult(BaseModel):
         description="Non-fatal errors encountered during the scan.",
     )
     stats: ScanStats = Field(default_factory=ScanStats)
+    baseline: BaselineComparison | None = Field(
+        default=None,
+        description="Comparison with an earlier scan, if one was requested.",
+    )
 
     # --- Coverage notes ---
     coverage_limitations: list[str] = Field(
@@ -465,6 +496,10 @@ class ScanResult(BaseModel):
         if self.login_failed:
             return ScanStatus.login_failed
         return ScanStatus.complete
+
+    def is_new(self, finding: Finding) -> bool:
+        """Return True unless the baseline has the finding. Without one, all are new."""
+        return self.baseline is None or finding.id in self.baseline.new_urls
 
     def sorted_findings(self) -> list[Finding]:
         """Return findings most severe first, then by check ID and location."""

@@ -29,6 +29,7 @@ tests/
 │   ├── test_browser.py             # How the browser starts and fails
 │   ├── test_page.py                # HTML parsing
 │   ├── test_crawler.py             # Link discovery, budgets, ordering, concurrency
+│   ├── test_baseline.py            # Comparison with an earlier scan
 │   ├── test_checks.py              # Header and cookie checks
 │   ├── test_csp.py                 # Quality of the Content-Security-Policy
 │   ├── test_tls_checks.py          # Transport and certificate checks

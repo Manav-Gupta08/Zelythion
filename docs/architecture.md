@@ -99,6 +99,10 @@ discovered link, for every redirect, and for every resolved IP address.
 - URL, header, and text fields redact secrets when the model is constructed, so a
   check cannot forget to do it.
 
+### baseline.py
+- `Baseline`: reads the JSON report of an earlier scan and adds a comparison to a
+  `ScanResult`. In doubt, a finding counts as new.
+
 ### reporting/
 - Deterministic JSON and self-contained HTML, both rendered from `ScanResult`.
 

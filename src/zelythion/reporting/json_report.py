@@ -20,12 +20,19 @@ import json
 from datetime import datetime
 from typing import Any
 
-from zelythion.models import Evidence, Finding, HttpEvidence, OWASPMapping, ScanResult
+from zelythion.models import (
+    BaselineComparison,
+    Evidence,
+    Finding,
+    HttpEvidence,
+    OWASPMapping,
+    ScanResult,
+)
 from zelythion.utils import redact_headers, redact_url_query_params
 
 # The major version changes when existing fields change meaning or are removed,
 # the minor version when fields are added.
-REPORT_SCHEMA_VERSION = "1.3"
+REPORT_SCHEMA_VERSION = "1.4"
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +94,11 @@ def _build_report_document(result: ScanResult) -> dict[str, Any]:
         "cancelled": result.cancelled,
         "stats": _serialise_stats(result),
         "summary": _build_summary(result),
-        "findings": [_serialise_finding(f) for f in result.sorted_findings()],
+        "baseline": _serialise_baseline(result),
+        "findings": [
+            _serialise_finding(f) | _serialise_novelty(f, result.baseline)
+            for f in result.sorted_findings()
+        ],
         "errors": result.errors,
         "coverage_limitations": result.coverage_limitations,
     }
@@ -108,6 +119,26 @@ def _build_summary(result: ScanResult) -> dict[str, Any]:
         "total_findings": len(result.findings),
         "by_severity": result.summary_counts(),
     }
+
+
+def _serialise_baseline(result: ScanResult) -> dict[str, Any] | None:
+    if result.baseline is None:
+        return None
+    new = len(result.baseline.new_urls)
+    return {
+        "scan_id": result.baseline.scan_id,
+        "started_at": _fmt_dt(result.baseline.started_at),
+        "new_findings": new,
+        "known_findings": len(result.findings) - new,
+        "resolved": [finding.model_dump(mode="json") for finding in result.baseline.resolved],
+    }
+
+
+def _serialise_novelty(f: Finding, baseline: BaselineComparison | None) -> dict[str, Any]:
+    """Say whether a finding is new. Both fields are null without a baseline."""
+    if baseline is None:
+        return {"is_new": None, "new_urls": None}
+    return {"is_new": f.id in baseline.new_urls, "new_urls": baseline.new_urls.get(f.id, [])}
 
 
 def _serialise_finding(f: Finding) -> dict[str, Any]:

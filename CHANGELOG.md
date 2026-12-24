@@ -9,6 +9,13 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `--baseline` compares a scan with the JSON report of an earlier one. Reports mark findings as new
+  or known and list those that are no longer found. Only new findings affect the exit code.
+- JSON reports contain `baseline`, and `is_new` and `new_urls` for each finding. The schema version
+  is now 1.4.
+
 ---
 
 ## [0.3.0] — 2026-12-24

@@ -31,6 +31,7 @@ from rich.text import Text
 
 from zelythion import AUTHORIZATION_NOTICE, __version__, browser
 from zelythion.auth import parse_auth_headers
+from zelythion.baseline import Baseline
 from zelythion.checks import ALL_CHECKS
 from zelythion.config import OutputFormat, ScanConfig, ScanProfile
 from zelythion.models import ScanResult, ScanStatus, Severity
@@ -129,6 +130,15 @@ def scan(
     output: Annotated[
         Path | None,
         typer.Option("--output", "-o", help="Write the report to this file."),
+    ] = None,
+    baseline_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--baseline",
+            help="JSON report of an earlier scan of the same site. Findings that it already has "
+            "do not affect the exit code.",
+            show_default=False,
+        ),
     ] = None,
     depth: Annotated[
         int,
@@ -254,6 +264,15 @@ def scan(
     except ValueError as exc:
         _fail(str(exc))
 
+    baseline = None
+    if baseline_file:
+        try:
+            baseline = Baseline.load(baseline_file, config.target)
+        except OSError as exc:
+            _fail(f"Cannot read the baseline: {exc}")
+        except ValueError as exc:
+            _fail(str(exc))
+
     if not yes:
         _confirm_authorization()
 
@@ -280,6 +299,8 @@ def scan(
     ) as progress:
         progress.add_task("Scanning… (Ctrl+C to stop and keep partial results)", total=None)
         result = ScanOrchestrator(config).run()
+    if baseline:
+        result = baseline.compare(result)
 
     _write_report(result, output_format, output)
     raise typer.Exit(code=_exit_code(result))
@@ -409,13 +430,15 @@ def _print_summary(result: ScanResult, out: Console) -> None:
     if not result.findings:
         out.print("[green]✓ No findings detected.[/green]")
         out.print("[dim]Note: absence of findings is not proof of security.[/dim]")
+        _print_comparison(result, out)
         return
 
     for finding in result.sorted_findings():
         colour = _SEVERITY_COLOUR[finding.severity]
         out.print(
             f"[{colour}]{finding.severity.value.upper():<8}[/]  "
-            f"[bold]{finding.check_id:<7}[/bold]  {escape(finding.title)}",
+            f"[bold]{finding.check_id:<7}[/bold]  {escape(finding.title)}"
+            f"{'' if result.is_new(finding) else ' [dim](known)[/dim]'}",
             soft_wrap=True,
         )
         more = f" (+{len(finding.additional_urls)} more)" if finding.additional_urls else ""
@@ -427,15 +450,36 @@ def _print_summary(result: ScanResult, out: Console) -> None:
         if count
     )
     out.print(f"\nFindings: {counts}")
+    _print_comparison(result, out)
     out.print("[dim]Use --format json or --format html for evidence and remediation.[/dim]")
 
 
+def _print_comparison(result: ScanResult, out: Console) -> None:
+    if result.baseline is None:
+        return
+    new = len(result.baseline.new_urls)
+    out.print(
+        f"Compared with the baseline: {new} new, {len(result.findings) - new} known, "
+        f"{len(result.baseline.resolved)} no longer found"
+    )
+    for finding in result.baseline.resolved:
+        out.print(
+            f"  [green]No longer found:[/green] {escape(finding.check_id)} "
+            f"{escape(finding.title)} [dim]({escape(finding.affected_url)})[/dim]",
+            soft_wrap=True,
+        )
+
+
 def _exit_code(result: ScanResult) -> ExitCode:
-    """Return the exit code for a result. Serious findings outrank an incomplete scan."""
-    counts = result.summary_counts()
-    if counts[Severity.critical]:
+    """
+    Return the exit code for a result. Serious findings outrank an incomplete scan.
+
+    With a baseline, only new findings count.
+    """
+    severities = {finding.severity for finding in result.findings if result.is_new(finding)}
+    if Severity.critical in severities:
         return ExitCode.critical_findings
-    if counts[Severity.high]:
+    if Severity.high in severities:
         return ExitCode.high_findings
     if result.status != ScanStatus.complete:
         return ExitCode.scan_incomplete

@@ -145,6 +145,17 @@ To scan a site that is built with JavaScript, install a browser first:
       --yes --render --output zelythion-report.json
 ```
 
+To fail only on new problems, commit a JSON report as the baseline:
+
+```yaml
+- name: Scan for new problems
+  run: |
+    zelythion scan https://staging.authorized-target.example \
+      --yes --baseline security/baseline.json --output zelythion-report.json
+```
+
+A report lists the weaknesses of the target, so commit one only to a private repository.
+
 ### Exit Codes for CI/CD Gates
 Zelythion produces deterministic exit codes to allow pipeline gating:
 - `0`: Scan completed with **no critical or high severity findings**.
@@ -158,6 +169,9 @@ If a scan stops early but has already found high or critical issues, it exits wi
 
 Mistyped options also exit with `2`, which is the convention for command-line tools. In
 that case no report is written.
+
+With `--baseline`, only new findings count for `1` and `2`. A scan that stopped early still
+exits with `11`.
 
 ---
 
