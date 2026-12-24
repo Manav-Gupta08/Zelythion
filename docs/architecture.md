@@ -17,7 +17,7 @@ one direction:
             │        headers, csp, cookies,
             │        tls, disclosure, integrity,
             │        forms, libraries, cors,
-            │        secrets
+            │        secrets, caching
             ▼
       http_client.py ──► page.py  (HTML parsing)
             │    ▲

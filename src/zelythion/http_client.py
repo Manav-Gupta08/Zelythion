@@ -95,7 +95,8 @@ class HttpResponse:
 
     - Header names are lowercase, and sensitive header values are redacted.
     - set_cookies has one entry per Set-Cookie header, including those sent by
-      redirects on the way to this response.
+      redirects on the way to this response. own_cookies are those of this response.
+    - with_authorization tells whether the request had an Authorization header.
     - redirect_chain lists the URLs that redirected here, oldest first.
     - rendered_url is where the page's own scripts led, if it was rendered.
     """
@@ -106,6 +107,8 @@ class HttpResponse:
     body: bytes
     redirect_chain: list[str] = field(default_factory=list)
     set_cookies: list[SetCookie] = field(default_factory=list)
+    own_cookies: list[SetCookie] = field(default_factory=list)
+    with_authorization: bool = False
     elapsed_ms: float = 0.0
     tls: TlsInfo | None = None
     rendered_url: str | None = None
@@ -315,6 +318,7 @@ class BoundedHttpClient:
         with self._semaphore:
             while True:
                 response, location = self._send(current_url, headers)
+                response.own_cookies = response.set_cookies
                 set_cookies.extend(response.set_cookies)
 
                 if not follow_redirects or response.status_code not in _REDIRECT_STATUSES:
@@ -410,6 +414,7 @@ class BoundedHttpClient:
                 SetCookie(scrub(url), scrub(redact_set_cookie(header)))
                 for header in response.headers.get_list("set-cookie")
             ],
+            with_authorization="authorization" in response.request.headers,
             elapsed_ms=(time.monotonic() - started) * 1000.0,
             tls=tls,
         )

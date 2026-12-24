@@ -9,6 +9,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `CCH-001`: session cookies in responses that shared caches may store and send to other visitors.
+
 ---
 
 ## [0.6.0] — 2026-12-25
