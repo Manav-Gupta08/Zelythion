@@ -47,11 +47,15 @@ class _Site:
     def __init__(self, pages: dict[str, str | httpx.Response]) -> None:
         self.pages = pages
         self.requests: list[httpx.Request] = []
+        self.request_threads: set[bool] = set()
+        """Whether requests for scripts and data came from daemon threads."""
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.scheme == "http":
             raise httpx.ConnectError("port 80 is closed")
         self.requests.append(request)
+        if request.url.path.startswith("/api"):
+            self.request_threads.add(threading.current_thread().daemon)
         page = self.pages.get(request.url.path)
         if page is None:
             return httpx.Response(404)
@@ -203,6 +207,7 @@ class TestRequestsStayUnderControl:
         assert sorted(site.paths) == ["/", "/api/ok"]
         assert {request.method for request in site.requests} == {"GET"}
         api = next(r for r in site.requests if r.url.path == "/api/ok")
+        assert site.request_threads == {True}  # A server that hangs cannot delay the exit.
         assert api.headers["x-requested-with"] == "app"
         assert "x-other" not in api.headers
         assert "Zelythion" in api.headers["user-agent"]

@@ -20,6 +20,7 @@ import threading
 from collections.abc import Callable, Sequence
 
 import httpx
+import pytest
 
 from zelythion.config import ScanConfig
 from zelythion.crawler import (
@@ -490,6 +491,19 @@ class TestRendering:
         paths, _, errors = _Site({"/": ["/a"], "/a": ["/b"], "/b": []}).crawl(render=render)
         assert paths == ["/", "/a", "/b"]
         assert errors == ["https://example.com/a: stuck"]
+
+    def test_pages_that_were_fetched_survive_an_interruption(self) -> None:
+        def render(pages: Sequence[HttpResponse]) -> dict[str, ZelythionError]:
+            raise KeyboardInterrupt
+
+        target = "https://example.com/"
+        config = ScanConfig(target=target)
+        scope = ScopeValidator().build_scope_from_target(target)
+        with BoundedHttpClient(config, scope, _transport(_Site({"/": ["/a"]}))) as client:
+            pages = PassiveCrawler(config, scope, client, render=render).crawl(target)
+            assert next(pages).url == target
+            with pytest.raises(KeyboardInterrupt):
+                next(pages)
 
 
 class TestRedirectsWhileCrawling:

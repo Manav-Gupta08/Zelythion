@@ -30,12 +30,11 @@ import socket
 import threading
 import time
 from collections.abc import Coroutine, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from zelythion.config import ScanConfig
-from zelythion.errors import RenderError, ZelythionError
+from zelythion.errors import RenderError
 from zelythion.http_client import BoundedHttpClient, HttpResponse
 from zelythion.page import parse_html
 from zelythion.scope import MAX_URL_LENGTH
@@ -148,9 +147,9 @@ class BrowserRenderer:
         self._scripts: dict[str, asyncio.Task[HttpResponse | None]] = {}
         self._script_bytes = 0
 
-        # Not larger than what the client sends at once, so that the requests of a page
-        # wait here, where they can still be dropped.
-        self._pool = ThreadPoolExecutor(max_workers=config.max_concurrency)
+        # As many as the client sends at once, so that the requests of a page wait here,
+        # where they can still be dropped.
+        self._slots = asyncio.Semaphore(config.max_concurrency)
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._restart_lock = asyncio.Lock()
@@ -179,7 +178,6 @@ class BrowserRenderer:
         """Close the browser. Never raises."""
         if self._loop.is_closed():
             return
-        self._pool.shutdown(wait=False, cancel_futures=True)
         with contextlib.suppress(Exception):
             self._run(self._stop(), 3 * _GRACE_SECONDS)
         self._loop.call_soon_threadsafe(self._loop.stop)
@@ -403,9 +401,7 @@ class BrowserRenderer:
             return None
         headers = {k: v for k, v in request.headers.items() if k.lower() in _FORWARDED_HEADERS}
         if request.resource_type != "script":
-            return await self._loop.run_in_executor(
-                self._pool, self._get, request.url, headers, visit
-            )
+            return await self._send(request.url, headers, visit)
 
         # Pages of one site share most of their scripts.
         task = self._scripts.get(request.url)
@@ -415,7 +411,7 @@ class BrowserRenderer:
         return await asyncio.shield(task)
 
     async def _fetch_script(self, url: str, headers: dict[str, str]) -> HttpResponse | None:
-        script = await self._loop.run_in_executor(self._pool, self._get, url, headers)
+        script = await self._send(url, headers)
         if script is None or script.status_code >= 500:
             self._scripts.pop(url, None)  # May work when the next page asks for it.
             return script
@@ -425,17 +421,40 @@ class BrowserRenderer:
             self._script_bytes = 0
         return script
 
-    def _get(
+    async def _send(
         self, url: str, headers: dict[str, str], visit: _PageVisit | None = None
     ) -> HttpResponse | None:
-        """Send a request, unless the page that wanted it is gone by now."""
-        if visit is not None and visit.closed:
-            return None
+        """
+        Send a request, unless the page that wanted it is gone when its turn comes.
+
+        The client blocks, so it runs in a thread. Python waits for the threads of an
+        executor before it exits, but not for daemon threads: a server that does not
+        answer cannot delay the end of the program.
+        """
+        async with self._slots:
+            if visit is not None and visit.closed:
+                return None
+            answer: asyncio.Future[HttpResponse | None] = self._loop.create_future()
+
+            def send() -> None:
+                response = self._get(url, headers)
+                with contextlib.suppress(RuntimeError):  # The renderer was closed meanwhile.
+                    self._loop.call_soon_threadsafe(_set_answer, answer, response)
+
+            threading.Thread(target=send, daemon=True).start()
+            return await answer
+
+    def _get(self, url: str, headers: dict[str, str]) -> HttpResponse | None:
         try:
             return self._client.get(url, headers=headers)
-        except ZelythionError as exc:
+        except Exception as exc:
             logger.debug("Request made by a page was not answered: %s", exc)
             return None
+
+
+def _set_answer(answer: asyncio.Future[HttpResponse | None], response: HttpResponse | None) -> None:
+    if not answer.done():
+        answer.set_result(response)
 
 
 async def _fulfill(route: Route, response: HttpResponse) -> None:

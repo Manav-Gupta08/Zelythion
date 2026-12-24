@@ -228,7 +228,11 @@ class CrawlIterator:
                     self._handle_failure(url, depth, outcome)
                 else:
                     pages.append((outcome, depth, self._mark_visited(outcome)))
-            self._render_all([page for page, _, is_new in pages if is_new])
+            interrupted = False
+            try:
+                self._render_all([page for page, _, is_new in pages if is_new])
+            except KeyboardInterrupt:
+                interrupted = True  # The pages themselves have been fetched, so check them.
 
             for outcome, depth, is_new in pages:
                 if is_new:
@@ -244,6 +248,8 @@ class CrawlIterator:
                 elif not _redirects_set_cookies(outcome):
                     continue
                 yield CrawlResult(url=outcome.url, response=outcome, depth=depth)
+            if interrupted:
+                raise KeyboardInterrupt
 
     def _next_batch(self) -> list[tuple[str, int]]:
         """Take the next URLs to fetch, or none once a budget has been reached."""
