@@ -130,6 +130,7 @@ def _serialise_baseline(result: ScanResult) -> dict[str, Any] | None:
         "started_at": _fmt_dt(result.baseline.started_at),
         "new_findings": new,
         "known_findings": len(result.findings) - new,
+        "unchecked_findings": result.baseline.unchecked,
         "resolved": [finding.model_dump(mode="json") for finding in result.baseline.resolved],
     }
 

@@ -7,8 +7,12 @@ findings from known ones, so that a pipeline can fail on new problems only.
 A finding is known only if the baseline has the same check and component on every
 page it affects, with at least the same severity. When in doubt it counts as new:
 a second directory listing must not hide behind one that was accepted earlier.
-Observed values are not compared, because they change without the problem changing,
-such as the days until a certificate expires.
+Observed values are compared only for checks whose component does not tell different
+problems apart. Others change without the problem changing, such as the days until a
+certificate expires.
+
+A finding is gone only from pages that this scan has seen. A page that did not load, or
+that was beyond a limit, may still have the problem.
 """
 
 from __future__ import annotations
@@ -33,18 +37,24 @@ from zelythion.utils import redact_url_query_params
 
 _SUPPORTED_SCHEMA = "1."
 
+# These checks have one component for everything that they find.
+_COMPARED_BY_VALUE = frozenset({"DSC-002", "DSC-004", "HDR-008"})
+
+_Problem = tuple[str, str | None, str | None]
+
+
+class _ReportedEvidence(BaseModel):
+    observed_value: str | None = None
+
 
 class _ReportedFinding(BaseModel):
-    check_id: str
+    check_id: str = Field(pattern=r"^[A-Z]{2,6}-[0-9]{3,5}$")
     title: str
     severity: Severity
     affected_url: str
     additional_urls: list[str] = Field(default_factory=list)
     affected_component: str | None = None
-
-    @property
-    def problem(self) -> tuple[str, str | None]:
-        return self.check_id, self.affected_component
+    evidence: _ReportedEvidence = Field(default_factory=_ReportedEvidence)
 
 
 class Baseline(BaseModel):
@@ -82,24 +92,26 @@ class Baseline(BaseModel):
 
     def compare(self, result: ScanResult) -> ScanResult:
         """Return the result with a comparison to this baseline added."""
-        known: dict[tuple[str, str | None], dict[str, int]] = {}
+        known: dict[_Problem, dict[str, int]] = {}
         for old in self.findings:
-            ranks = known.setdefault(old.problem, {})
+            ranks = known.setdefault(_problem(old), {})
             for url in _urls(old):
                 ranks[url] = min(old.severity.rank, ranks.get(url, old.severity.rank))
 
         new_urls: dict[str, list[str]] = {}
         for finding in result.findings:
-            ranks = known.get((finding.check_id, finding.affected_component), {})
+            ranks = known.get(_problem(finding), {})
             worst = finding.severity.rank
             if urls := [url for url in _urls(finding) if ranks.get(url, worst + 1) > worst]:
                 new_urls[finding.id] = urls
 
+        resolved, unchecked = self._gone(result)
         comparison = BaselineComparison(
             scan_id=self.scan_id,
             started_at=self.started_at,
             new_urls=new_urls,
-            resolved=self._resolved(result),
+            resolved=resolved,
+            unchecked=unchecked,
         )
         return result.model_copy(
             update={
@@ -108,25 +120,38 @@ class Baseline(BaseModel):
             }
         )
 
-    def _resolved(self, result: ScanResult) -> list[ResolvedFinding]:
-        """List problems that are gone. A scan that stopped early cannot tell."""
-        if result.status != ScanStatus.complete:
-            return []
-        present = {(finding.check_id, finding.affected_component) for finding in result.findings}
-        gone: dict[tuple[str, str | None], _ReportedFinding] = {}
+    def _gone(self, result: ScanResult) -> tuple[list[ResolvedFinding], int]:
+        """Return the problems that are gone, and the number of those that may still exist."""
+        present: dict[_Problem, set[str]] = {}
+        for finding in result.findings:
+            present.setdefault(_problem(finding), set()).update(_urls(finding))
+        # Without the login or the browser of the baseline scan, pages can look different.
+        comparable = (
+            result.status == ScanStatus.complete
+            and result.authenticated >= self.authenticated
+            and result.rendered >= self.rendered
+        )
+        checked = {redact_url_query_params(url) for url in result.checked_urls if comparable}
+
+        missing: dict[_Problem, tuple[_ReportedFinding, dict[str, None]]] = {}
         for old in sorted(self.findings, key=lambda old: old.severity.rank):
-            if old.problem not in present:
-                gone.setdefault(old.problem, old)
-        return [
+            problem = _problem(old)
+            _, urls = missing.setdefault(problem, (old, {}))
+            urls.update(dict.fromkeys(u for u in _urls(old) if u not in present.get(problem, ())))
+
+        resolved = [
             ResolvedFinding(
                 check_id=old.check_id,
                 title=old.title,
                 severity=old.severity,
-                affected_url=old.affected_url,
+                urls=gone,
                 affected_component=old.affected_component,
             )
-            for old in gone.values()
+            for old, urls in missing.values()
+            if (gone := [url for url in urls if url in checked])
         ]
+        unchecked = sum(any(u not in checked for u in urls) for _, urls in missing.values())
+        return resolved, unchecked
 
     def _caveats(self, result: ScanResult) -> Iterator[str]:
         if self.status != ScanStatus.complete:
@@ -146,6 +171,12 @@ def _site(url: str) -> tuple[str | None, int | None]:
     parsed = urllib.parse.urlparse(url)
     port = effective_port(parsed)
     return parsed.hostname, None if port in DEFAULT_PORTS.values() else port
+
+
+def _problem(finding: Finding | _ReportedFinding) -> _Problem:
+    by_value = finding.check_id in _COMPARED_BY_VALUE
+    value = finding.evidence.observed_value if by_value else None
+    return finding.check_id, finding.affected_component, value
 
 
 def _urls(finding: Finding | _ReportedFinding) -> list[str]:

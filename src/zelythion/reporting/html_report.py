@@ -188,7 +188,8 @@ def _render_baseline(baseline: BaselineComparison, total: int) -> str:
     new = len(baseline.new_urls)
     items = "".join(
         f"<li>{_severity_badge(f.severity)} {_e(f.check_id)} {_e(f.title)}: "
-        f"<code>{_e(redact_url_query_params(f.affected_url))}</code></li>"
+        f"<code>{_e(redact_url_query_params(f.urls[0]))}</code>"
+        f"{f' and {len(f.urls) - 1} more page(s)' if len(f.urls) > 1 else ''}</li>"
         for f in baseline.resolved
     )
     resolved = f"<p>No longer found:</p><ul class='url-list'>{items}</ul>" if items else ""
@@ -196,7 +197,7 @@ def _render_baseline(baseline: BaselineComparison, total: int) -> str:
         <section class="report-section" id="baseline">
             <h2>Compared With the Scan of {_fmt_dt(baseline.started_at)}</h2>
             <p>{new} new finding(s), {total - new} known, {len(baseline.resolved)} no longer
-            found.</p>
+            found, {baseline.unchecked} on pages that were not checked again.</p>
             {resolved}
         </section>"""
 

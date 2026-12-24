@@ -176,57 +176,20 @@ zelythion scan https://authorized-target.example --baseline baseline.json --outp
 
 ### Comparing With an Earlier Scan
 
-With `--baseline`, the report marks each finding as new or known and lists the ones that are no
-longer found. Only new findings affect the exit code, so a pipeline does not fail on problems that
-you already track. The baseline is a JSON report of the same site.
+With `--baseline`, the report marks each finding as new or known. Only new findings affect the exit
+code, so a pipeline does not fail on problems that you already track. The baseline is a JSON report
+of the same site.
 
-A finding is known only if the baseline has it on every page that it affects, with at least the
-same severity. A known problem that spreads to another page therefore counts as new, and `new_urls`
-in the JSON report says where. Use the same options for both scans. To accept the current findings,
-keep the new report as the next baseline.
+- **Known** means that the baseline has the finding on every page that it affects, with at least the
+  same severity. A known problem that spreads to another page counts as new, and `new_urls` in the
+  JSON report says where.
+- **No longer found** lists the pages that were checked again and do not have the problem now.
+  Pages that did not load, or were not reached, are counted separately, because they may still
+  have it.
+- Pages that differ only in a parameter that reports redact, such as `token` or `key`, count as one.
 
-### Scanning Behind a Login
-
-Log in with a browser, copy the session cookie from its developer tools, and save it as a
-header in a file that only you can read:
-
-```
-Cookie: session=...
-```
-
-`--auth-header 'Cookie: session=...'` works too, but leaves the session in your shell history.
-API tokens work the same way, for example as `Authorization: Bearer ...`.
-
-- Use a **test account with few permissions**. The scanner sends only `GET` requests and skips
-  links that look like they change something, but it recognises them by name and can miss some.
-  Use `--exclude` for areas that must not be touched.
-- Start from a page that requires the login. The scanner can then tell whether the session is
-  valid. If it is not, the scan is reported as failed and exits with `11`, or with `1` or `2`
-  if the pages it could reach have serious findings.
-
-### Pages Built with JavaScript
-
-Many sites send an almost empty page and build its content with scripts. Without `--render`, the
-scanner sees only the empty page. With it, each page is opened in a headless browser, and the
-links and resources that its scripts add are scanned too.
-
-- It is slower and sends more requests, because pages also load their scripts and data. The
-  default request limit is higher for this reason.
-- Only `GET` requests to the target's own host are sent. A page that loads its content from
-  another host, such as `api.example.com`, or with `POST` requests, stays incomplete. The report
-  says how many requests were blocked or failed.
-- The scanner does not click or type. Views that differ only after a `#` in the URL count as one
-  page.
-- `--auth-header` works as usual, but scripts cannot see the login. Sites that keep it in the
-  browser's local storage, check it in `document.cookie`, or send it in headers of their own are
-  not supported, and may be reported as a failed login.
-- A page that is still loading after `--timeout` seconds is scanned as it is, and the report says
-  so. Time spent waiting for the rate limit does not count.
-
-**Ubuntu 23.10 and later** block the sandbox of browsers that were not installed as a system
-package. Install Google Chrome, or allow it for all programs until the next restart with
-`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. The scanner never runs a browser
-without its sandbox, so `--render` does not work as root either.
+Use the same options for both scans. To accept the current findings, keep the new report as the next
+baseline.
 
 ---
 

@@ -77,6 +77,8 @@ class TestNewAndKnown:
             (_finding(A, severity=Severity.low), _finding(A), [A]),
             (_finding(A), _finding(A, component="Cookie: id"), [A]),
             (_finding(A), _finding(A, check_id="DSC-002"), [A]),
+            (_finding(A, check_id="DSC-002"), _finding(A, check_id="DSC-002"), None),
+            (_finding(A, check_id="DSC-002"), _finding(A, check_id="DSC-002", observed="y"), [A]),
             (_finding(f"{A}?token=abc&q=1"), _finding(f"{A}?token=def&q=1"), None),
         ],
     )
@@ -95,22 +97,43 @@ class TestNewAndKnown:
         assert result.baseline.new_urls == {}
 
 
-class TestResolved:
-    def test_listed_once_and_only_if_gone(self, tmp_path: Path) -> None:
-        old = _result(
-            _finding(A, component="Cookie: a", severity=Severity.low),
-            _finding(B, component="Cookie: a", observed="y"),
-            _finding(A, B),
-        )
-        result = _compare(tmp_path, old, _result(_finding(A)))
-        assert result.baseline is not None
-        gone = [(f.affected_component, f.severity) for f in result.baseline.resolved]
-        assert gone == [("Cookie: a", Severity.high)]
+class TestGone:
+    def _gone(
+        self, tmp_path: Path, old: ScanResult, new: ScanResult
+    ) -> tuple[list[tuple[str | None, list[str]]], int]:
+        comparison = _compare(tmp_path, old, new).baseline
+        assert comparison is not None
+        gone = [(f.affected_component, f.urls) for f in comparison.resolved]
+        return gone, comparison.unchecked
 
-    def test_incomplete_scan_cannot_tell(self, tmp_path: Path) -> None:
-        result = _compare(tmp_path, _result(_finding(A)), _result(timed_out=True))
-        assert result.baseline is not None
-        assert result.baseline.resolved == []
+    def test_only_from_pages_that_were_checked(self, tmp_path: Path) -> None:
+        old = _result(_finding(A, B), _finding(A, component="Cookie: a"))
+        gone = [("Cookie: a", [A]), ("Directory listing", [A])]
+        assert self._gone(tmp_path, old, _result(checked_urls=[A])) == (gone, 1)
+        assert self._gone(tmp_path, old, _result()) == ([], 2)
+
+    def test_from_some_pages(self, tmp_path: Path) -> None:
+        new = _result(_finding(B), checked_urls=[A, B])
+        expected = [("Directory listing", [A])], 0
+        assert self._gone(tmp_path, _result(_finding(A, B)), new) == expected
+        # Fixed on one page, new on another.
+        assert self._gone(tmp_path, _result(_finding(A)), new) == expected
+
+    def test_one_entry_per_problem_with_its_worst_severity(self, tmp_path: Path) -> None:
+        old = _result(_finding(A, severity=Severity.low), _finding(A, B, observed="y"))
+        comparison = _compare(tmp_path, old, _result(checked_urls=[A, B])).baseline
+        assert comparison is not None
+        assert [(f.severity, f.urls) for f in comparison.resolved] == [(Severity.high, [A, B])]
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [({}, {"timed_out": True}), ({"rendered": True}, {}), ({"authenticated": True}, {})],
+    )
+    def test_scan_that_saw_less_cannot_tell(
+        self, tmp_path: Path, old: dict[str, object], new: dict[str, object]
+    ) -> None:
+        baseline = _result(_finding(A), **old)
+        assert self._gone(tmp_path, baseline, _result(checked_urls=[A], **new)) == ([], 1)
 
 
 class TestCaveats:
@@ -137,6 +160,7 @@ class TestLoading:
         [
             (None, "not a JSON report"),
             ({"findings": "x"}, "not a JSON report"),
+            ({"findings": [{"check_id": "\x1b[1m"}]}, "not a JSON report"),
             ({"schema_version": "2.0"}, "unsupported schema version 2.0"),
             ({"target": "https://other.example/"}, "another site"),
             ({"target": "https://example.com:8443/"}, "another site"),
@@ -165,7 +189,9 @@ class TestReports:
     def test_json(self, tmp_path: Path) -> None:
         known, new = _finding(A), _finding(B, component="other")
         old = _result(known, _finding(A, component="gone"))
-        report = json.loads(generate_json_report(_compare(tmp_path, old, _result(known, new))))
+        report = json.loads(
+            generate_json_report(_compare(tmp_path, old, _result(known, new, checked_urls=[A, B])))
+        )
         assert report["baseline"]["scan_id"] == old.scan_id
         assert report["baseline"]["started_at"] == "2026-01-02T03:04:00Z"
         assert report["baseline"]["new_findings"] == report["baseline"]["known_findings"] == 1
@@ -180,7 +206,7 @@ class TestReports:
 
     def test_html(self, tmp_path: Path) -> None:
         old = _result(_finding(A), _finding(A, component="gone", title="<script>1</script>"))
-        new = _result(_finding(A), _finding(B, component="other"))
+        new = _result(_finding(A), _finding(B, component="other"), checked_urls=[A])
         page = generate_html_report(_compare(tmp_path, old, new))
         assert "1 new finding(s), 1 known, 1 no longer" in page
         assert '-badge">New</span>' in page
@@ -193,13 +219,17 @@ class TestReports:
 class TestCommandLine:
     @pytest.fixture(autouse=True)
     def _site(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.status: dict[str, int] = {}
         self.pages = {"/": '<a href="/files/">x</a>', "/files/": "<title>Index of /files</title>"}
 
         def respond(request: httpx.Request) -> httpx.Response:
             if request.url.scheme == "http" or request.url.path not in self.pages:
                 return httpx.Response(404)
             text = self.pages[request.url.path]
-            return httpx.Response(200, headers={"content-type": "text/html"}, text=text)
+            status = self.status.get(request.url.path, 200)
+            if not status:
+                raise httpx.ConnectError("refused")
+            return httpx.Response(status, headers={"content-type": "text/html"}, text=text)
 
         def orchestrator(config: ScanConfig) -> ScanOrchestrator:
             return ScanOrchestrator(config, transport=httpx.MockTransport(respond))
@@ -233,10 +263,29 @@ class TestCommandLine:
         self.pages["/more/"] = "<title>Index of /more</title>"
         assert self._scan("--baseline", report)[0] == 1
 
-        self.pages = {"/": "x"}
+        self.pages = {"/": '<a href="/files/">x</a>'}  # The page is gone.
         code, output = self._scan("--baseline", report)
         assert code == 0
         assert "No longer found: DSC-001" in output
+
+    @pytest.mark.parametrize("reason", ["refused", "error", "limit", "not linked"])
+    def test_page_that_was_not_seen_is_not_called_fixed(self, tmp_path: Path, reason: str) -> None:
+        report = str(tmp_path / "report.json")
+        self._scan("--output", report)
+        self.status["/files/"] = {"refused": 0, "error": 503}.get(reason, 200)
+        if reason == "not linked":
+            self.pages["/"] = "x"
+        limit = "1" if reason == "limit" else "50"
+        _, output = self._scan("--baseline", report, "--max-pages", limit)
+        assert "No longer found: DSC-001" not in output
+        assert "0 on pages that were not checked again" not in output
+
+    def test_report_must_not_replace_the_baseline(self, tmp_path: Path) -> None:
+        report = str(tmp_path / "report.json")
+        self._scan("--output", report)
+        code, output = self._scan("--baseline", report, "--output", report)
+        assert code == 10
+        assert "would replace the baseline" in output
 
     def test_unusable_baseline_stops_before_the_scan(self, tmp_path: Path) -> None:
         code, output = self._scan("--baseline", str(tmp_path / "missing.json"))

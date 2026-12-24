@@ -389,14 +389,14 @@ class ScanStats(BaseModel):
 
 
 class ResolvedFinding(BaseModel):
-    """A finding of the baseline that did not come up again."""
+    """A finding of the baseline that is gone from some or all of its pages."""
 
     model_config = {"frozen": True}
 
     check_id: str
     title: Annotated[str, _safe_text(200)]
     severity: Severity
-    affected_url: SafeUrl
+    urls: list[SafeUrl] = Field(description="Pages that were checked and do not have it now.")
     affected_component: Annotated[str | None, _safe_text(200)] = None
 
 
@@ -411,7 +411,11 @@ class BaselineComparison(BaseModel):
         description="IDs of new findings, with the URLs where the baseline did not have them."
     )
     resolved: list[ResolvedFinding] = Field(
-        description="Findings that did not come up again. Empty if the scan is incomplete."
+        description="Findings that are gone. Empty if the scan is incomplete."
+    )
+    unchecked: int = Field(
+        default=0,
+        description="Number of findings on pages that were not checked. They may still exist.",
     )
 
 
@@ -482,6 +486,15 @@ class ScanResult(BaseModel):
             "Documented reasons why certain checks or categories could not be "
             "fully evaluated. A scan with no findings is not proof of security."
         ),
+    )
+
+    # --- For comparisons, not part of reports ---
+    checked_urls: list[SafeUrl] = Field(
+        default_factory=list,
+        description="URLs whose problems, if they had any, would be among the findings.",
+    )
+    urls_not_visited: int = Field(
+        default=0, description="Number of URLs that were found but exceeded a limit of the scan."
     )
 
     @property

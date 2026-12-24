@@ -84,6 +84,8 @@ class ScanOrchestrator:
         self._transport = transport
 
         self._findings = _FindingCollector()
+        self._checked_urls: dict[str, None] = {}
+        self._failed_urls: set[str] = set()
         self._errors: list[str] = []
         self._checks_executed = 0
         self._checks_failed = 0
@@ -131,7 +133,7 @@ class ScanOrchestrator:
                             config=self._config,
                             scope=scope,
                             client=client,
-                            on_error=lambda url, exc: self._errors.append(str(exc)),
+                            on_error=self._page_failed,
                             render=renderer.render if renderer else None,
                             should_stop=out_of_time,
                         )
@@ -158,6 +160,8 @@ class ScanOrchestrator:
             findings=self._findings.results(),
             errors=self._errors,
             coverage_limitations=self._limitations(summary, renderer),
+            checked_urls=[url for url in self._checked_urls if url not in self._failed_urls],
+            urls_not_visited=summary.urls_skipped_budget,
             stats=ScanStats(
                 total_requests=request_count,
                 pages_discovered=summary.pages_crawled,
@@ -193,6 +197,7 @@ class ScanOrchestrator:
                 self._login_prompts += 1
                 self._login_failed = self._login_failed or page.depth == 0
             self._run_checks(page.response, self._checks)
+            self._mark_checked(page.response)
             if out_of_time():
                 break
         if not self._timed_out:
@@ -259,6 +264,21 @@ class ScanOrchestrator:
             logger.debug("Plain HTTP probe got no answer: %s", exc)
             return
         self._run_checks(response, checks)
+        self._mark_checked(response)
+
+    def _page_failed(self, url: str, error: ZelythionError) -> None:
+        self._failed_urls.add(url)
+        self._errors.append(str(error))
+
+    def _mark_checked(self, response: HttpResponse) -> None:
+        """
+        Record the URLs whose problems would have come up in this scan.
+
+        A page that is gone has no problems. One that answers with an error, or that is
+        refused, may still have them.
+        """
+        if response.status_code < 400 or response.status_code in (404, 410):
+            self._checked_urls.update(dict.fromkeys([*response.redirect_chain, response.url]))
 
     def _limitations(self, summary: CrawlSummary, renderer: BrowserRenderer | None) -> list[str]:
         authenticated = bool(self._config.auth_headers)

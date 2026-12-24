@@ -267,6 +267,9 @@ def scan(
 
     baseline = None
     if baseline_file:
+        if output and output.resolve() == baseline_file.resolve():
+            # The next scan would then accept everything that this one reports as new.
+            _fail("--output would replace the baseline. Write the report to another file.")
         try:
             baseline = Baseline.load(baseline_file, config.target)
         except OSError as exc:
@@ -463,12 +466,14 @@ def _print_comparison(result: ScanResult, out: Console) -> None:
     new = len(result.baseline.new_urls)
     out.print(
         f"Compared with the baseline: {new} new, {len(result.findings) - new} known, "
-        f"{len(result.baseline.resolved)} no longer found"
+        f"{len(result.baseline.resolved)} no longer found, "
+        f"{result.baseline.unchecked} on pages that were not checked again"
     )
     for finding in result.baseline.resolved:
+        more = f" (+{len(finding.urls) - 1} more)" if len(finding.urls) > 1 else ""
         out.print(
             f"  [green]No longer found:[/green] {escape(finding.check_id)} "
-            f"{escape(finding.title)} [dim]({escape(finding.affected_url)})[/dim]",
+            f"{escape(finding.title)} [dim]{escape(finding.urls[0])}{more}[/dim]",
             soft_wrap=True,
         )
 
