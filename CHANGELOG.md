@@ -20,6 +20,12 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `HDR-003` no longer accepts `frame-ancestors *` as protection against clickjacking.
+- Header checks read values the way browsers do:
+  - `HDR-002` reports values such as `nosniff; x`, which browsers ignore.
+  - `HDR-005` reports `unsafe-url`, `no-referrer-when-downgrade`, and invalid values, and
+    accepts policies in `<meta>` tags.
+  - `HDR-006` reports headers with invalid syntax, such as `camera 'none'`.
+  - `DSC-004` accepts `upgrade-insecure-requests` in `<meta>` tags.
 
 ---
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 import re
 
 from zelythion.checks.base import OWASP_A02, OWASP_A04, BaseCheck, is_html_page
+from zelythion.checks.csp import page_policies
 from zelythion.http_client import HttpResponse
 from zelythion.models import Confidence, DetectionMethod, Finding, Severity
 
@@ -279,8 +280,8 @@ class MixedContentCheck(BaseCheck):
     def run(self, response: HttpResponse) -> list[Finding]:
         if not response.is_https or not is_html_page(response):
             return []
-        csp = (response.header("content-security-policy") or "").lower()
-        if "upgrade-insecure-requests" in csp:
+        policies = page_policies(response)
+        if any("upgrade-insecure-requests" in policy.directives for policy in policies):
             return []  # Browsers rewrite these URLs to https:// before loading them.
 
         insecure = {

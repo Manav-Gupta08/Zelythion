@@ -60,6 +60,8 @@ class HtmlPage:
     resources: list[PageResource] = field(default_factory=list)
     meta_policies: list[str] = field(default_factory=list)
     """Content-Security-Policies declared in <meta> tags."""
+    referrer_policies: list[str] = field(default_factory=list)
+    """Contents of <meta name="referrer"> tags. The last valid one applies."""
 
     @property
     def has_meta_csp(self) -> bool:
@@ -83,6 +85,7 @@ class HtmlPage:
             links=list(dict.fromkeys([*self.links, *rendered.links])),
             resources=list(dict.fromkeys([*self.resources, *rendered.resources])),
             meta_policies=list(dict.fromkeys([*self.meta_policies, *rendered.meta_policies])),
+            referrer_policies=[*self.referrer_policies, *rendered.referrer_policies],
         )
 
 
@@ -112,6 +115,8 @@ class _PageParser(HTMLParser):
             http_equiv = attributes.get("http-equiv") or ""
             if http_equiv.strip().lower() == "content-security-policy":
                 self.page.meta_policies.append(attributes.get("content") or "")
+            elif (attributes.get("name") or "").lower() == "referrer":
+                self.page.referrer_policies.append(attributes.get("content") or "")
 
     def _add_link(self, href: str | None) -> None:
         href = (href or "").strip()

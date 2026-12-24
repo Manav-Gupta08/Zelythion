@@ -105,11 +105,12 @@ def header_policies(response: HttpResponse) -> list[ContentPolicy]:
     return [] if header is None else [ContentPolicy.parse(text) for text in header.split(",")]
 
 
-def _meta_policies(response: HttpResponse) -> list[ContentPolicy]:
-    policies = [ContentPolicy.parse(text) for text in response.page.meta_policies]
-    for policy in policies:
+def page_policies(response: HttpResponse) -> list[ContentPolicy]:
+    """Return all policies of a page: those in the header and those in <meta> tags."""
+    meta_policies = [ContentPolicy.parse(text) for text in response.page.meta_policies]
+    for policy in meta_policies:
         policy.directives.pop("sandbox", None)  # Has no effect in a <meta> tag.
-    return policies
+    return [*header_policies(response), *meta_policies]
 
 
 class WeakCSPCheck(BaseCheck):
@@ -126,7 +127,7 @@ class WeakCSPCheck(BaseCheck):
     def run(self, response: HttpResponse) -> list[Finding]:
         if not is_html_page(response):
             return []
-        policies = [*header_policies(response), *_meta_policies(response)]
+        policies = page_policies(response)
         if not policies:
             return []
         # A script runs only if every policy allows it.

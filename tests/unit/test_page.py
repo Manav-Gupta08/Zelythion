@@ -42,6 +42,10 @@ class TestParseHtml:
         assert parse_html(html).has_meta_csp
         assert not parse_html('<meta name="description" content="x">').has_meta_csp
 
+    def test_collects_referrer_policies_in_order(self) -> None:
+        page = parse_html('<meta name="referrer" content="origin"><meta name="REFERRER">')
+        assert page.referrer_policies == ["origin", ""]
+
     def test_uses_first_base_href(self) -> None:
         assert parse_html('<base href="/one/"><base href="/two/">').base_href == "/one/"
 

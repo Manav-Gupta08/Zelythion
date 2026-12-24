@@ -31,6 +31,7 @@ References:
 
 from __future__ import annotations
 
+import re
 from abc import abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,6 +42,7 @@ from zelythion.http_client import HttpResponse, SetCookie
 from zelythion.models import DetectionMethod, Finding, Severity
 
 _LIFETIME = frozenset({"expires", "max-age"})
+_MAX_AGE_RE = re.compile(r"-?[0-9]+")  # Browsers ignore anything else.
 
 
 @dataclass(frozen=True)
@@ -82,11 +84,8 @@ def parse_set_cookie(header: str) -> ParsedCookie:
 
 def _is_expired(attributes: dict[str, str]) -> bool:
     """Return True if Max-Age, or Expires in its absence, is not in the future."""
-    if "max-age" in attributes:
-        try:
-            return int(attributes["max-age"]) <= 0
-        except ValueError:
-            pass
+    if _MAX_AGE_RE.fullmatch(max_age := attributes.get("max-age", "")):
+        return max_age.startswith("-") or not max_age.strip("0")
     try:
         expires = parsedate_to_datetime(attributes.get("expires", ""))
     except (ValueError, TypeError, OverflowError):

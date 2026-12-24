@@ -15,6 +15,8 @@ No network requests are made.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from zelythion.checks.cookies import (
@@ -33,7 +35,7 @@ from zelythion.checks.headers import (
     ServerVersionDisclosureCheck,
 )
 from zelythion.http_client import HttpResponse, SetCookie
-from zelythion.models import Confidence, Severity
+from zelythion.models import Confidence, Finding, Severity
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -448,6 +450,38 @@ class TestIneffectiveHeaderValues:
         response = _make_response(headers={"strict-transport-security": value})
         assert MissingHSTSCheck().run(response) == []
 
+    @pytest.mark.parametrize(
+        ("value", "protects"),
+        [
+            ("SAMEORIGIN, DENY", True),
+            ("DENY, unknown", True),
+            ("ALLOWALL, unknown", True),
+            ("unknown, other", False),
+            ("DENY;", False),
+        ],
+    )
+    def test_contradicting_x_frame_options(self, value: str, protects: bool) -> None:
+        findings = MissingXFrameOptionsCheck().run(
+            _make_response(headers={"x-frame-options": value})
+        )
+        assert (findings == []) is protects
+
+    @pytest.mark.parametrize(
+        ("value", "effective"),
+        [
+            (" NoSniff ", True),
+            ("nosniff, other", True),
+            ("other, nosniff", False),
+            ("nosniff; x", False),
+            ("no-nosniff", False),
+        ],
+    )
+    def test_only_the_first_content_type_option_counts(self, value: str, effective: bool) -> None:
+        findings = MissingXContentTypeOptionsCheck().run(
+            _make_response(headers={"x-content-type-options": value})
+        )
+        assert (findings == []) is effective
+
     def test_meta_csp_accepted(self) -> None:
         body = b'<meta http-equiv="Content-Security-Policy" content="default-src none">'
         assert MissingCSPCheck().run(_make_response(body=body)) == []
@@ -464,12 +498,100 @@ class TestIneffectiveHeaderValues:
 # ---------------------------------------------------------------------------
 
 
+class TestReferrerPolicyValues:
+    @staticmethod
+    def _run(header: str | None, *meta: str) -> list[Finding]:
+        tags = "".join(f'<meta name="Referrer" content="{value}">' for value in meta)
+        headers = {} if header is None else {"referrer-policy": header}
+        return MissingReferrerPolicyCheck().run(_make_response(headers=headers, body=tags.encode()))
+
+    @pytest.mark.parametrize(
+        ("header", "meta"),
+        [
+            ("unsafe-url", []),
+            ("No-Referrer-When-Downgrade", []),
+            ("no-referrer, unsafe-url", []),
+            ("unsafe-url, unknown", []),
+            ("no-referrer", ["unsafe-url"]),
+            ("unsafe-url", ["unknown"]),
+            (None, ["always"]),
+        ],
+    )
+    def test_policy_that_exposes_urls_reported(self, header: str | None, meta: list[str]) -> None:
+        findings = self._run(header, *meta)
+        assert findings[0].title == "Referrer-Policy exposes full URLs to other sites"
+
+    @pytest.mark.parametrize("header", ["", "unknown"])
+    def test_invalid_policy_counts_as_missing(self, header: str) -> None:
+        assert self._run(header)[0].title == "Missing Referrer-Policy header"
+
+    @pytest.mark.parametrize(
+        ("header", "meta"),
+        [
+            ("unsafe-url, no-referrer", []),
+            ("unsafe-url", ["same-origin"]),
+            ("no-referrer", ["no-referrer, unsafe-url"]),
+            (None, ["never"]),
+            (None, ["unsafe-url", "origin"]),
+        ],
+    )
+    def test_last_valid_policy_applies(self, header: str | None, meta: list[str]) -> None:
+        assert self._run(header, *meta) == []
+
+
+class TestPermissionsPolicySyntax:
+    @staticmethod
+    def _run(value: str) -> list[Finding]:
+        response = _make_response(headers={"permissions-policy": value})
+        return MissingPermissionsPolicyCheck().run(response)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "camera=(), microphone=()",
+            'camera=(self "https://a.example"), usb=*',
+            "camera=( self )\t,usb=()",
+            'camera=();report-to="x", usb=(self;a=1)',
+            "camera, usb=?0, midi=1.5, hid=:aGk=:",
+        ],
+    )
+    def test_valid(self, value: str) -> None:
+        assert self._run(value) == []
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "camera 'none'; microphone 'none'",
+            "camera=('self')",
+            "camera=();microphone=()",
+            "camera=(), usb 'none'",
+            "camera=(),",
+            "camera = ()",
+            "Camera=()",
+            "camera=(",
+        ],
+    )
+    def test_header_that_browsers_ignore_is_reported(self, value: str) -> None:
+        findings = self._run(value)
+        assert "no effect" in findings[0].title
+        assert findings[0].evidence.observed_value == value
+
+    @pytest.mark.parametrize(
+        "hostile", ["a=(" + " " * 90_000 + "x", "a=(" + "b;c=d " * 15_000 + "'"]
+    )
+    def test_hostile_values_are_rejected_quickly(self, hostile: str) -> None:
+        started = time.perf_counter()
+        assert len(self._run(hostile)) == 1
+        assert time.perf_counter() - started < 1.0
+
+
 class TestCookieDetails:
     @pytest.mark.parametrize(
         "header",
         [
             "sid=; Max-Age=0",
             "sid=deleted; Max-Age=-1; Path=/",
+            "sid=; Max-Age=00",
             "sid=; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
             "sid=; expires=Thu, 01-Jan-1970 00:00:00 GMT",
         ],
@@ -485,6 +607,7 @@ class TestCookieDetails:
             "sid=x; Max-Age=600; Expires=Thu, 01 Jan 1970 00:00:00 GMT",  # Max-Age wins.
             "sid=x; Expires=Fri, 01 Jan 2100 00:00:00 GMT",
             "sid=x; Expires=garbage; Max-Age=garbage",
+            "sid=x; Max-Age=+0",
         ],
     )
     def test_live_cookie_reported(self, header: str) -> None:

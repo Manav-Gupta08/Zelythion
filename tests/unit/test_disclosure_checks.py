@@ -325,6 +325,11 @@ class TestMixedContentCheck:
         )
         assert self.check.run(resp) == []
 
+    def test_upgrade_in_a_meta_tag_accepted(self) -> None:
+        tag = b'<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">'
+        resp = _make_response(body=tag + b'<img src="http://a.example/x.png">')
+        assert self.check.run(resp) == []
+
     def test_all_resources_counted(self) -> None:
         body = b"".join(b'<img src="http://a.example/%d.png">' % n for n in range(12))
         findings = self.check.run(_make_response(body=body))

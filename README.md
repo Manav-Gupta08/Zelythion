@@ -74,8 +74,8 @@ matters, and how to fix it.
     - `HDR-002`: Missing X-Content-Type-Options
     - `HDR-003`: Missing X-Frame-Options / frame-ancestors
     - `HDR-004`: Missing Strict-Transport-Security (HSTS)
-    - `HDR-005`: Missing Referrer-Policy
-    - `HDR-006`: Missing Permissions-Policy
+    - `HDR-005`: Missing Referrer-Policy, or one that exposes full URLs
+    - `HDR-006`: Missing or invalid Permissions-Policy
     - `HDR-007`: Server software version disclosure via Server header
     - `HDR-008`: Content-Security-Policy that does not stop injected scripts
   - **Cookie Security (OWASP A02:2025)**:

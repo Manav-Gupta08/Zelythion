@@ -45,8 +45,8 @@ depends on session state not available to a passive scanner.
 | HDR-001 | Missing Content-Security-Policy | Passive | Confirmed | CWE-693, CWE-1021 | ✅ |
 | HDR-002 | Missing X-Content-Type-Options | Passive | Confirmed | CWE-693 | ✅ |
 | HDR-003 | Missing X-Frame-Options / frame-ancestors | Passive | Confirmed | CWE-1021 | ✅ |
-| HDR-005 | Missing Referrer-Policy | Passive | Confirmed | CWE-200 | ✅ |
-| HDR-006 | Missing Permissions-Policy | Passive | Confirmed | CWE-693 | ✅ |
+| HDR-005 | Missing Referrer-Policy, or one that exposes full URLs | Passive | Confirmed | CWE-200 | ✅ |
+| HDR-006 | Missing or invalid Permissions-Policy | Passive | Confirmed | CWE-693 | ✅ |
 | HDR-007 | Server software version disclosure | Passive | Confirmed | CWE-200 | ✅ |
 | HDR-008 | Content-Security-Policy that allows inline scripts, any host, or data: URLs | Passive | Confirmed | CWE-693 | ✅ |
 | CKI-001 | Cookie missing Secure flag | Passive | Confirmed | CWE-614, CWE-311 | ✅ |

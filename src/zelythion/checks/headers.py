@@ -6,12 +6,15 @@ Checks implemented:
   HDR-002  Missing X-Content-Type-Options
   HDR-003  Missing X-Frame-Options (or equivalent CSP frame-ancestors)
   HDR-004  Missing or disabled Strict-Transport-Security (HSTS)
-  HDR-005  Missing Referrer-Policy
-  HDR-006  Missing Permissions-Policy
+  HDR-005  Missing Referrer-Policy, or one that exposes full URLs
+  HDR-006  Missing or invalid Permissions-Policy
   HDR-007  Server header version disclosure
 
 Coverage notes:
-- All checks are passive. They inspect response headers, plus the <meta> CSP.
+- All checks are passive. They inspect response headers, plus <meta> tags that have
+  the same effect.
+- Header values are read the way browsers read them. A header that browsers ignore
+  counts as missing.
 - Page-level headers are only expected on successfully served HTML. A 404 page
   missing CSP is significantly lower priority.
 - HSTS is only checked on HTTPS responses, because browsers ignore it on HTTP.
@@ -42,6 +45,36 @@ from zelythion.models import DetectionMethod, Finding, Severity
 _ABSENT = "(header absent)"
 
 _FRAME_OPTIONS = frozenset({"deny", "sameorigin"})
+
+_LEAKY_REFERRER_POLICIES = frozenset({"no-referrer-when-downgrade", "unsafe-url"})
+_REFERRER_POLICIES = _LEAKY_REFERRER_POLICIES | {
+    "no-referrer",
+    "origin",
+    "origin-when-cross-origin",
+    "same-origin",
+    "strict-origin",
+    "strict-origin-when-cross-origin",
+}
+# Old names that still work in <meta> tags.
+_OLD_REFERRER_POLICIES = {
+    "always": "unsafe-url",
+    "default": "strict-origin-when-cross-origin",
+    "never": "no-referrer",
+    "origin-when-crossorigin": "origin-when-cross-origin",
+}
+
+# A structured header field of the dictionary type (RFC 9651), such as "camera=(), usb=(self)".
+# Spaces are matched without backtracking, so that hostile headers cannot slow a scan down.
+_KEY = r"[a-z*][a-z0-9_.*-]*"
+_BARE_ITEM = (
+    r"(?:[A-Za-z*][\w:/!#$%&'*+.^`|~-]*"  # Token
+    r"|\"(?:[ !#-\[\]-~]|\\[\"\\])*\""  # String
+    r"|-?\d+(?:\.\d+)?|\?[01]|:[A-Za-z0-9+/=]*:)"  # Number, boolean, and binary data
+)
+_PARAMETERS = rf"(?:; *{_KEY}(?:={_BARE_ITEM})?)*"
+_ITEM = _BARE_ITEM + _PARAMETERS
+_MEMBER = rf"{_KEY}(?:=(?:\( *+(?:{_ITEM}(?: ++{_ITEM})*+)? *+\)|{_BARE_ITEM}))?{_PARAMETERS}"
+_DICTIONARY_RE = re.compile(rf" *{_MEMBER}(?:[ \t]*,[ \t]*{_MEMBER})* *", re.ASCII)
 _HSTS_MAX_AGE_RE = re.compile(r"(?:^|;)\s*max-age\s*=\s*\"?(\d{1,18})", re.IGNORECASE)
 
 # A product token with a version, e.g. "nginx/1.18.0", or a known server name
@@ -121,7 +154,8 @@ class MissingXContentTypeOptionsCheck(BaseCheck):
         if response.status_code not in (200, 201):
             return []
         value = response.header("x-content-type-options")
-        if value is not None and "nosniff" in value.lower():
+        # Browsers look only at the first value.
+        if value is not None and value.split(",")[0].strip().lower() == "nosniff":
             return []
 
         return [
@@ -153,6 +187,19 @@ class MissingXContentTypeOptionsCheck(BaseCheck):
         ]
 
 
+def _forbids_framing(frame_options: str) -> bool:
+    """
+    Return True if an X-Frame-Options header limits who can embed the page.
+
+    Browsers ignore unknown values, including the obsolete ALLOW-FROM. If several
+    values contradict each other, they do not show the page in a frame at all.
+    """
+    values = {value.strip().lower() for value in frame_options.split(",")}
+    if len(values) == 1:
+        return values <= _FRAME_OPTIONS
+    return not values.isdisjoint({*_FRAME_OPTIONS, "allowall"})
+
+
 class MissingXFrameOptionsCheck(BaseCheck):
     check_id = "HDR-003"
     name = "Missing X-Frame-Options"
@@ -173,12 +220,11 @@ class MissingXFrameOptionsCheck(BaseCheck):
         ]
         if any(not allows_any_host(sources) for sources in ancestors):
             return []
-        # Browsers ignore any other value, including the obsolete ALLOW-FROM. They
-        # ignore the whole header if a policy has frame-ancestors.
+        # Browsers ignore the whole header if a policy has frame-ancestors.
         value = response.header("x-frame-options")
         if ancestors:
             value = f"{value or '(absent)'}, overridden by frame-ancestors that allow any site"
-        elif value is not None and {v.strip().lower() for v in value.split(",")} <= _FRAME_OPTIONS:
+        elif value is not None and _forbids_framing(value):
             return []
 
         return [
@@ -268,36 +314,65 @@ class MissingHSTSCheck(BaseCheck):
         ]
 
 
+def _referrer_policy(response: HttpResponse) -> str | None:
+    """Return the policy that browsers apply to a page, or None if it sets none."""
+    header = response.header("referrer-policy") or ""
+    values = [value.strip().lower() for value in header.split(",")]
+    for value in response.page.referrer_policies:
+        values.append(_OLD_REFERRER_POLICIES.get(value.lower(), value.lower()))
+    # Unknown values are skipped, so that sites can list newer policies last.
+    return next((value for value in reversed(values) if value in _REFERRER_POLICIES), None)
+
+
 class MissingReferrerPolicyCheck(BaseCheck):
     check_id = "HDR-005"
-    name = "Missing Referrer-Policy"
+    name = "Missing or unsafe Referrer-Policy"
     description = (
-        "Checks whether the response includes a Referrer-Policy header to control "
-        "how much referrer information is included with requests."
+        "Checks whether the page has a Referrer-Policy that keeps the paths and parameters "
+        "of its URLs from other sites."
     )
     owasp = OWASP_A02
     detection_method = DetectionMethod.passive_header
 
     def run(self, response: HttpResponse) -> list[Finding]:
-        if not is_html_page(response) or response.header("referrer-policy") is not None:
+        if not is_html_page(response):
+            return []
+        policy = _referrer_policy(response)
+        if policy in _LEAKY_REFERRER_POLICIES:
+            title = "Referrer-Policy exposes full URLs to other sites"
+            description = (
+                f"The page sets the referrer policy '{policy}', which is less strict than the "
+                "default of modern browsers. "
+            )
+            summary = f"The policy '{policy}' applies to the page."
+            observed = policy
+        elif policy is None:
+            header = response.header("referrer-policy")
+            title = "Missing Referrer-Policy header"
+            description = (
+                "The response does not include a valid Referrer-Policy header. Without it, "
+                "browsers use their default referrer policy (typically 'strict-origin-when-"
+                "cross-origin' in modern browsers, but older browsers may send full URLs). "
+            )
+            summary = "Referrer-Policy header is absent from the response, or has no valid value."
+            observed = header or _ABSENT
+        else:
             return []
 
         return [
             self._finding(
                 response,
-                title="Missing Referrer-Policy header",
+                title=title,
                 description=(
-                    "The response does not include a Referrer-Policy header. Without it, "
-                    "browsers use their default referrer policy (typically 'strict-origin-when-"
-                    "cross-origin' in modern browsers, but older browsers may send full URLs). "
+                    f"{description}"
                     "This can expose sensitive URL parameters (session tokens, user IDs) in "
                     "the Referer header when users navigate to external sites."
                 ),
                 severity=Severity.low,
                 component="Referrer-Policy",
                 cwe_ids=[200],
-                summary="Referrer-Policy header is absent from the response.",
-                observed=_ABSENT,
+                summary=summary,
+                observed=observed,
                 expected="Referrer-Policy: strict-origin-when-cross-origin",
                 remediation=(
                     "Add a Referrer-Policy header to HTML responses:\n"
@@ -314,7 +389,7 @@ class MissingReferrerPolicyCheck(BaseCheck):
 
 class MissingPermissionsPolicyCheck(BaseCheck):
     check_id = "HDR-006"
-    name = "Missing Permissions-Policy"
+    name = "Missing or invalid Permissions-Policy"
     description = (
         "Checks whether the response includes a Permissions-Policy header to control "
         "access to browser features (camera, microphone, geolocation, etc.)."
@@ -325,26 +400,36 @@ class MissingPermissionsPolicyCheck(BaseCheck):
     def run(self, response: HttpResponse) -> list[Finding]:
         if not is_html_page(response):
             return []
-        # Feature-Policy is the legacy name of the same header.
-        if response.header("permissions-policy") or response.header("feature-policy"):
+        # Feature-Policy is the predecessor of the header, with a different syntax. Using
+        # that syntax in the new header is a common mistake: browsers then ignore it.
+        value = response.header("permissions-policy") or ""
+        if _DICTIONARY_RE.fullmatch(value) or response.header("feature-policy"):
             return []
 
         return [
             self._finding(
                 response,
-                title="Missing Permissions-Policy header",
+                title=(
+                    "Permissions-Policy header has no effect because its syntax is invalid"
+                    if value
+                    else "Missing Permissions-Policy header"
+                ),
                 description=(
-                    "The response does not include a Permissions-Policy (formerly Feature-Policy) "
-                    "header. Without it, embedded third-party scripts or iframes may access "
-                    "browser features such as the camera, microphone, and geolocation without "
-                    "explicit permission. This is a defence-in-depth gap rather than an "
+                    "The response does not include a valid Permissions-Policy (formerly "
+                    "Feature-Policy) header. Without it, embedded third-party scripts or iframes "
+                    "may access browser features such as the camera, microphone, and geolocation "
+                    "without explicit permission. This is a defence-in-depth gap rather than an "
                     "immediately exploitable vulnerability."
                 ),
                 severity=Severity.info,
                 component="Permissions-Policy",
                 cwe_ids=[693],
-                summary="Permissions-Policy header is absent from the response.",
-                observed=_ABSENT,
+                summary=(
+                    "Browsers ignore the Permissions-Policy header, because they cannot parse it."
+                    if value
+                    else "Permissions-Policy header is absent from the response."
+                ),
+                observed=value or _ABSENT,
                 expected="Permissions-Policy: camera=(), microphone=(), geolocation=()",
                 remediation=(
                     "Add a Permissions-Policy header to restrict feature access:\n"
