@@ -217,6 +217,28 @@ characters are not removed from responses. Use a test account with few permissio
 
 ---
 
+### T-09: Hostile Scripts in Rendered Pages
+
+**Threat:** With `--render`, scripts of the target run on the operator's machine. They could
+attack internal services, send data elsewhere, act on behalf of the logged-in account, stall the
+scan, or exploit a browser vulnerability.
+
+**Mitigations:**
+- Scripts run only if the operator asks for it.
+- The browser cannot reach the network. The scanner sends the requests of pages, with the same
+  scope, address checks, and limits as its own, and only if they are `GET` requests. Tests check
+  that WebSocket, WebRTC, preconnect, and worker traffic cannot get out.
+- The login is added outside the browser, so scripts never see it.
+- Each page has a time limit, a request limit, and a browser profile of its own.
+- The browser's sandbox is always on. If it is not available, the scan fails.
+
+**Residual risk:** A vulnerability in the browser itself could be exploited, so keep it up to
+date with `playwright install --only-shell chromium`, and scan untrusted sites from an isolated
+machine. A page can use a lot of memory and CPU time until its time limit ends. Scripts can send
+`GET` requests to any path of the target, as they can in a visitor's browser.
+
+---
+
 ## 6. Out-of-Scope Threats (Current Version)
 
 These threats are out of scope for the current CLI-only version:
@@ -244,6 +266,7 @@ These will be addressed if an API or service layer is introduced.
 | XSS-safe HTML reports | `html.escape()` on all embedded content |
 | No credential stuffing | Only headers supplied by the operator are sent. Login forms are never submitted |
 | No destructive actions | Only GET requests are sent |
+| Page scripts cannot reach the network | The browser's only proxy refuses connections. The scanner sends the requests it allows |
 
 ---
 
@@ -253,6 +276,7 @@ These will be addressed if an API or service layer is introduced.
 |------|-----------|-------|
 | Slowly sent response headers can outlast `timeout` | Accepted | Bounded per read (T-04) |
 | Operator misuse / scanning without authorization | Accepted (procedural) | Technical controls are supplementary |
+| Browser vulnerabilities, and memory used by hostile pages | Accepted | Only with `--render`. Limited by the browser's sandbox and a time limit (T-09) |
 | Non-standard secret patterns in bodies | Accepted | Regex set will expand over time |
 | Heuristic checks (DSC-001, DSC-002, DSC-004) may false-positive | Accepted | Documented in each check |
 

@@ -6,7 +6,7 @@ A security scanner processes hostile input, so the tests focus on proving that i
 safety controls cannot be bypassed.
 
 - **No external network access.** Unit tests use `httpx.MockTransport`. Integration
-  tests start their own servers on `127.0.0.1`.
+  tests start their own servers on `127.0.0.1`, or open mock sites in a real browser.
 - **Strict typing.** `mypy --strict` covers both the source and the tests.
 - **Coverage.** Branch coverage must stay at or above 95% (`fail_under` in
   `pyproject.toml`).
@@ -26,6 +26,7 @@ tests/
 │   ├── test_redaction.py           # Redaction rules for URLs, headers, and text
 │   ├── test_http_client.py         # Limits, redirects, cookies, error handling
 │   ├── test_auth.py                # Logins, credential handling, exclusions
+│   ├── test_browser.py             # How the browser starts and fails
 │   ├── test_page.py                # HTML parsing
 │   ├── test_crawler.py             # Link discovery, budgets, ordering, concurrency
 │   ├── test_checks.py              # Header and cookie checks
@@ -36,11 +37,16 @@ tests/
 │   ├── test_html_report.py         # HTML escaping and optional sections
 │   └── test_cli.py                 # Options, output routing, exit codes
 └── integration/
+    ├── test_browser.py             # Page scripts in a real browser, and their isolation
     └── test_local_scan.py          # Real sockets, TLS, and the installed command
 ```
 
 The TLS integration tests create a certificate with the `openssl` command and are
 skipped where it is not installed.
+
+The browser tests need Google Chrome, Microsoft Edge, or Playwright's own browser
+(`playwright install --only-shell chromium`). Without one they are skipped, and coverage
+falls below the required 95%. In CI, a missing browser is an error.
 
 ---
 
@@ -81,6 +87,7 @@ mypy src/ tests/        # Type check in strict mode
 | **SSRF** | Loopback, private, link-local, and metadata addresses; decimal, octal, hexadecimal, and shortened IPv4; IPv4 inside IPv6; hostnames that resolve to unsafe addresses; addresses that change between lookups |
 | **Redirects** | Redirects out of scope, to other ports, or to metadata endpoints; chains over the limit; malformed `Location` headers |
 | **Login credentials** | Plain HTTP, redirects to other hosts, and a full scan of a site that repeats the credentials in several encodings |
+| **Page scripts** | WebSocket, WebRTC, preconnect, and worker traffic; requests that are not `GET` or not in scope; endless loops, reload loops, and polling |
 | **Secret redaction** | Cookies, tokens in URLs, headers, and bodies; a full scan whose reports are searched for the planted secret |
 | **Report injection** | Markup in titles, URLs, headers, and evidence; `javascript:` links; terminal control characters |
 | **Resource limits** | Oversized and compressed responses, slow responses, link farms, and scan deadlines |
@@ -94,7 +101,7 @@ requests to `main`. Every job must pass:
 
 1. **Lint**: `ruff check` and `ruff format --check`
 2. **Type check**: `mypy src/ tests/`
-3. **Tests**: `pytest` with coverage on Python 3.11 and 3.12
+3. **Tests**: `pytest` with coverage on Python 3.11 and 3.12, with a real browser
 4. **Build**: wheel and source distribution, followed by a check of the installed command
 5. **Docker image**: builds the image, then checks its user and that it can write reports
 6. **Dependency audit**: `pip-audit`

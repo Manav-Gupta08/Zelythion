@@ -18,6 +18,7 @@ cd zelythion
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
+playwright install --only-shell chromium  # Not needed if Chrome or Edge is installed
 ```
 
 ## Running Checks

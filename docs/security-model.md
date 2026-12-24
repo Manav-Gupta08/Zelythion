@@ -90,7 +90,7 @@ blocked.
 |---------|------------|---------|-------|
 | `max_depth` | `--depth` | 2 | 0 to 10 |
 | `max_pages` | `--max-pages` | 50 | 1 to 500 |
-| `max_requests` | `--max-requests` | 200, or twice `--max-pages` if higher | 1 to 2000 |
+| `max_requests` | `--max-requests` | 200, or twice `--max-pages` if higher. With `--render` 500, or ten times `--max-pages` | 1 to 2000 |
 | `max_scan_duration` | `--max-duration` | 300 s | 10 to 3600 s |
 | `requests_per_second` | `--rate` | 5 | 0.1 to 50 |
 | `timeout` | `--timeout` | 10 s | 1 to 120 s |
@@ -141,7 +141,29 @@ reports that the target asked for a login.
 
 ---
 
-## 9. Redaction
+## 9. Page Scripts
+
+`--render` runs the scripts of the target in a headless browser. Without it, no code from the
+target is ever executed.
+
+| Rule | Behaviour |
+|------|-----------|
+| Network | The browser has no network access. Its proxy is a local port that refuses connections, and WebRTC may not bypass it |
+| Requests of pages | Intercepted and sent by the scanner's HTTP client, so scope, address checks, redirects, rate, and budget apply |
+| Allowed requests | `GET` requests for scripts and data. Forms, beacons, frames, new windows, images, and downloads are blocked |
+| Login | Added by the HTTP client. Scripts cannot read the supplied headers or replace them |
+| Time | A page gets `timeout` seconds. If a script blocks it, the page is closed, or the browser is restarted |
+| Requests per page | At most 100 |
+| Isolation | Each page gets a new browser profile, which is deleted afterwards. The browser's sandbox is always on |
+
+If the browser cannot start its sandbox, the scan fails. There is no option to turn the
+sandbox off.
+
+Memory that a page uses is limited only by the browser.
+
+---
+
+## 10. Redaction
 
 Redaction is one-way and happens when a finding is created, so secrets are never held
 in a `ScanResult` or written to a report.
@@ -160,7 +182,7 @@ recognise every secret, so treat reports as confidential.
 
 ---
 
-## 10. Report Safety
+## 11. Report Safety
 
 - All values in the HTML report are escaped with `html.escape(quote=True)`, and only
   `http` and `https` references become links.
@@ -171,9 +193,10 @@ recognise every secret, so treat reports as confidential.
 
 ---
 
-## 11. Scan Profiles
+## 12. Scan Profiles
 
 - **Passive (default)**: sends only `GET` requests to URLs that the site links to, plus
-  one request to port 80 for HTTPS targets. It submits no forms and sends no payloads.
+  one request to port 80 for HTTPS targets. With `--render`, it also requests what the
+  scripts of pages ask for. It submits no forms and sends no payloads.
 - **Active**: reserved for future checks. No active checks exist yet, so this profile
   currently does the same as the passive one, and says so in the report.

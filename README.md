@@ -61,6 +61,10 @@ matters, and how to fix it.
   - Links that look like "log out" or "delete" are not followed.
   - A scan whose login is not accepted never counts as a pass.
 
+- **Pages Built with JavaScript** (optional, `--render`):
+  - Runs the scripts of each page in a headless browser and scans the links and resources they add.
+  - Everything a page requests goes through the bounded HTTP engine, so scope, limits, and login rules still apply. The browser has no network access of its own.
+
 - **Secret Redaction**:
   - Cookie values, credentials in headers, tokens in URLs, and private keys are removed when a finding is created, before any report exists.
 
@@ -99,7 +103,6 @@ matters, and how to fix it.
 ### Not Implemented Yet
 
 - **Active checks** (`INJ-001`, `INJ-002`, `AUTH-001`). The `active` profile is accepted, but it runs the same passive checks and says so in the report.
-- **JavaScript rendering**. Only pages reachable through plain links are scanned.
 
 ---
 
@@ -126,6 +129,16 @@ zelythion --version
 zelythion --help
 ```
 
+To scan [pages built with JavaScript](#pages-built-with-javascript), install the browser extra
+and a headless browser (`.[dev]` already includes the extra):
+
+```bash
+pip install -e ".[browser]"
+playwright install --only-shell chromium
+```
+
+The second command is not needed if Google Chrome or Microsoft Edge is installed.
+
 ---
 
 ## Quick Start
@@ -151,6 +164,9 @@ zelythion scan http://localhost:3000 --lab-mode
 
 # 7. Scan the pages behind a login, without the admin area
 zelythion scan https://authorized-target.example/account --auth-header @login.txt --exclude /admin
+
+# 8. Scan a site that is built with JavaScript
+zelythion scan https://authorized-target.example --render
 ```
 
 ### Scanning Behind a Login
@@ -172,6 +188,27 @@ API tokens work the same way, for example as `Authorization: Bearer ...`.
   valid. If it is not, the scan is reported as failed and exits with `11`, or with `1` or `2`
   if the pages it could reach have serious findings.
 
+### Pages Built with JavaScript
+
+Many sites send an almost empty page and build its content with scripts. Without `--render`, the
+scanner sees only the empty page. With it, each page is opened in a headless browser, and the
+links and resources that its scripts add are scanned too.
+
+- It is slower and sends more requests, because pages also load their scripts and data. The
+  default request limit is higher for this reason.
+- Only `GET` requests to the target's own host are sent. A page that loads its content from
+  another host, such as `api.example.com`, or with `POST` requests, stays incomplete. The report
+  says how many requests were blocked or failed.
+- The scanner does not click or type. Views that differ only after a `#` in the URL count as one
+  page.
+- `--auth-header` works as usual, but logins that a site keeps in the browser's local storage are
+  not supported.
+
+**Ubuntu 23.10 and later** block the sandbox of browsers that were not installed as a system
+package. Install Google Chrome, or allow it for all programs until the next restart with
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. The scanner never runs a browser
+without its sandbox, so `--render` does not work as root either.
+
 ---
 
 ## CLI Reference
@@ -190,13 +227,16 @@ Options:
   --timeout     FLOAT            Request timeout in seconds (1-120) (default: 10)
   --max-pages   INTEGER          Maximum pages to crawl (1-500)     (default: 50)
   --max-requests INTEGER         Maximum HTTP requests, including redirects (1-2000)
-                                 (default: 200, or twice --max-pages if higher)
+                                 (default: 200, or twice --max-pages if higher;
+                                 with --render 500, or ten times --max-pages)
   --max-duration FLOAT           Maximum scan time in seconds       (default: 300)
   --rate        FLOAT            Maximum requests per second        (default: 5)
   --auth-header HEADER           Header of a logged-in session, or @FILE to read it from a
                                  file (repeatable)
   --exclude     PATH             Path that must not be requested, such as /admin or
                                  '/reports/*' (repeatable)
+  --render                       Run the scripts of each page in a headless browser
+                                 (needs Playwright)
   --lab-mode                     Allow loopback and private network targets
   --insecure                     Skip certificate verification (requires --lab-mode)
   -v, --verbose                  Show scan settings and progress details
@@ -235,6 +275,7 @@ src/zelythion/
 ├── transport.py          # Address validation and pinning at connection time
 ├── auth.py               # Login headers: where they are sent, and removing them from output
 ├── scope.py              # URL validation, SSRF rules, scope allowlist
+├── browser.py            # Runs the scripts of pages in a headless browser (optional)
 ├── page.py               # HTML parsing
 ├── models.py             # Finding, Evidence, ScanResult, and enumerations
 ├── errors.py             # Exception hierarchy
@@ -259,7 +300,7 @@ For detailed architectural design decisions, see [docs/architecture.md](docs/arc
 ## Security Documentation
 
 - **[Security Model](docs/security-model.md)**: Details authorization gates, SSRF prevention, scope enforcement, and resource bounds.
-- **[Threat Model](docs/threat-model.md)**: Documents 8 threat scenarios, attack vectors, and implemented mitigations.
+- **[Threat Model](docs/threat-model.md)**: Documents 9 threat scenarios, attack vectors, and implemented mitigations.
 - **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 19 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
 - **[Testing Guide](docs/testing.md)**: Instructions for running unit tests, test coverage, and regression test suites.
 - **[Deployment Guide](docs/deployment.md)**: Hardened Docker setup, Kubernetes considerations, and CI/CD integration.

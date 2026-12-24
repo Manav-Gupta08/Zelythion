@@ -31,6 +31,18 @@ pip install -e .
 zelythion --version
 ```
 
+### Scanning Pages Built with JavaScript
+`--render` needs an additional package and a browser:
+
+```bash
+pip install -e ".[browser]"
+playwright install --with-deps --only-shell chromium
+```
+
+`--with-deps` also installs the system libraries that the browser needs on Linux, and asks for
+administrator rights to do so. See the
+[README](../README.md#pages-built-with-javascript) for the browser's sandbox on Ubuntu.
+
 ### Building the Distribution Wheel
 ```bash
 python -m pip install --upgrade build
@@ -82,6 +94,9 @@ The container image follows strict security practices:
       zelythion:latest scan https://your-authorized-target.example --yes
   ```
 
+The image contains no browser, so `--render` is not available in it. Browsers need more
+privileges for their sandbox than this image is meant to have.
+
 ---
 
 ## 4. CI/CD Pipeline Integration
@@ -115,6 +130,19 @@ To scan behind a login, store the header as a secret and pass it through a file:
     printf '%s\n' "$SCAN_LOGIN" > "$RUNNER_TEMP/login"
     zelythion scan https://staging.authorized-target.example/account \
       --yes --auth-header "@$RUNNER_TEMP/login" --output zelythion-report.json
+```
+
+To scan a site that is built with JavaScript, install a browser first:
+
+```yaml
+- name: Scan with JavaScript
+  run: |
+    pip install ".[browser]"
+    playwright install --with-deps --only-shell chromium
+    # Ubuntu blocks the namespaces that the browser's sandbox needs.
+    sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    zelythion scan https://staging.authorized-target.example \
+      --yes --render --output zelythion-report.json
 ```
 
 ### Exit Codes for CI/CD Gates

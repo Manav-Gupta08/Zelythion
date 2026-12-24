@@ -18,7 +18,8 @@ one direction:
             │        disclosure, integrity
             ▼
       http_client.py ──► page.py  (HTML parsing)
-            │
+            │    ▲
+            │    └── browser.py  (runs page scripts, only with --render)
             ▼
        transport.py  (resolves, validates, and pins addresses)
             │
@@ -63,6 +64,14 @@ discovered link, for every redirect, and for every resolved IP address.
 - Checks each redirect against the scan scope before following it.
 - Redacts sensitive headers. `Set-Cookie` headers stay available to the cookie
   checks in a separate field, `HttpResponse.set_cookies`.
+
+### browser.py
+- `BrowserRenderer`: opens pages in a headless browser and adds the links and resources
+  that their scripts create to `HttpResponse.page`. Used only with `--render`.
+- The page itself is not requested again: the browser gets the response that the crawler
+  already has. Everything else that a page asks for goes through `BoundedHttpClient`.
+- Playwright runs on an event loop in its own thread. It is an optional dependency and is
+  imported when a scan starts.
 
 ### transport.py
 - `AddressPinningTransport`: resolves each hostname once per scan, rejects it if any
@@ -139,6 +148,17 @@ header, SNI, and certificate verification.
 ### Why are proxy environment variables ignored?
 A proxy resolves names on its own side, where the resulting address cannot be
 validated.
+
+### Why does the browser have no network access?
+A browser resolves names, follows redirects, and opens connections by its own rules. If it
+could reach the network, a page could get around the scope, the address checks, and the
+request budget. Intercepting its requests is not enough, because WebSocket, WebRTC, and
+preconnect traffic is not intercepted. The browser is therefore given a proxy that refuses
+every connection, and the scanner fetches what pages need.
+
+### Why does the browser add to a page instead of replacing it?
+Scripts also remove elements. A check that looks only at the final page would miss an
+insecure resource that the server did send.
 
 ### Why is TLS verification tied to lab mode?
 A scanner that accepts any certificate can be fed false results by anyone on the

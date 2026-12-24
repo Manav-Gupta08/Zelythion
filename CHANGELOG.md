@@ -9,6 +9,13 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Scanning of pages that are built with JavaScript, with `--render`. Scripts run in a headless
+  browser that has no network access of its own: what a page requests is sent by the scanner,
+  within the scan scope and limits. Needs the optional `browser` extra.
+- JSON reports contain `rendered`. The schema version is now 1.3.
+
 ---
 
 ## [0.2.0] — 2026-12-24
