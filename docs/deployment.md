@@ -37,7 +37,7 @@ python -m pip install --upgrade build
 python -m build
 
 # Installs the built wheel
-pip install dist/zelythion-0.1.0-py3-none-any.whl
+pip install dist/zelythion-0.2.0-py3-none-any.whl
 ```
 
 ---

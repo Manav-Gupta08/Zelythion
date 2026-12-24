@@ -9,6 +9,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] — 2026-12-24
+
 ### Security
 
 - Hostnames are resolved once per scan, and connections go to the validated address. This
@@ -75,7 +79,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Hardened multi-stage Dockerfile running as non-root user `zelythion` (UID 10001).
   - `docker-compose.yml` for isolated container execution with volume mounts.
 - **Security & Engineering Documentation (`docs/`)**:
-  - `docs/threat-model.md`: Detailed analysis of 7 threat scenarios and mitigations.
+  - `docs/threat-model.md`: Detailed analysis of 8 threat scenarios and mitigations.
   - `docs/security-model.md`: In-depth specification of authorization, anti-SSRF, scope validation, and redaction.
   - `docs/owasp-coverage.md`: Mapping of all checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
   - `docs/testing.md`: Quality assurance guide and security regression testing instructions.
@@ -119,7 +123,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.1.0] — 2026-10-10
+## 0.1.0 — 2026-10-10
 
 ### Added
 
@@ -143,5 +147,5 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Typer CLI entry point with `scan` and `checks list` subcommands.
 - Initial unit tests and documentation.
 
-[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.2.0
