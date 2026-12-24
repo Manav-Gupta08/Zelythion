@@ -192,6 +192,18 @@ class TestVerboseErrorDisclosureCheck:
             ("/app/a.rb:12:in &#39;Integer#/&#39;: divided by 0", "/app/a.rb:12:in "),
             ("   at Acme.Home.Index(Int32 id) in /src/Home.cs:line 12", None),
             ('{"exception":"X","file":"\\/var\\/www\\/A.php","line":12}', None),
+            ("  at Acme.Home.Index(Int32 id)\r\n   at Acme.Program.Main()", None),
+            ("    at async file:///app/index.mjs:3:9", None),
+            ("    at Layer.handle [as handle_request] (/app/layer.js:95:5)", None),
+            ("\t/go/src/runtime/debug/stack.go:26 +0x5e\n\t/app/a.go:3 &#43;0x1", "/app/a.go:3"),
+            # Text before the trace, and escaped line breaks in JSON
+            ('"Failed at 17 id","stack":"x\\n at run (/a.js:3:9)"', "at run (/a.js:3:9)"),
+            (
+                "Failed at 10:01 for 7   at A.B(Int32 id) in /H.cs:line 12",
+                "at A.B(Int32 id) in /H.cs:line 12",
+            ),
+            ('"x\\n\\t/app/main.go:12 +0x1d"', "/app/main.go:12"),
+            ('"x\\n/app/a.rb:12:in `run\'"', "/app/a.rb:12:in "),
             ('ERROR: syntax error at or near "x"', None),
         ],
     )
@@ -215,6 +227,7 @@ class TestVerboseErrorDisclosureCheck:
             "See main.go:12 and app.rb:12 in the repository",
             '{"file": "a.php", "size": 12}',
             "Meet at Joe's (upstairs) in line 12",
+            "Meet at Joe's (upstairs) at noon, or at example.com (online)",
         ],
     )
     def test_no_finding_on_similar_text(self, body: str) -> None:

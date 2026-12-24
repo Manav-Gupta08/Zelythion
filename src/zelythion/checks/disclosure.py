@@ -59,6 +59,10 @@ _DIR_LISTING_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"Parent Directory</a>", re.IGNORECASE),
 )
 
+# Where a file path begins. In JSON, the escaped line break or tab before it ends in a letter.
+_PATH_START = r"(?:(?<![\w./\\-])|(?<=\\[nrt]))"
+_DOTNET_METHOD = r"[\w`<>+]{1,100}(?:\.[\w`<>+\[\],]{1,100}){1,10}"
+
 # Patterns that suggest a verbose error or stack trace is exposed. Repetition is
 # bounded throughout, so that matching time stays linear in the body size. Matches
 # leave out what differs on every request, since baselines compare them.
@@ -68,12 +72,18 @@ _ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Java, Kotlin, Scala, and Groovy, also after an escaped tab in JSON
     re.compile(r"(?:\b|(?<=\\t))at [^\s()]{1,400}\([\w$]{1,100}\.(?:java|kt|scala|groovy):\d+\)"),
     # Node.js, with and without a function name
-    re.compile(r"\bat [^\n()]{1,200} \([^\n()]{1,300}\.[cm]?[jt]s:\d+:\d+\)"),
-    re.compile(r"\bat (?:file://)?(?:/|[A-Za-z]:\\)[^\s()]{1,300}\.[cm]?[jt]s:\d+:\d+"),
-    # Go
-    re.compile(r"(?<![\w./-])[\w./-]{1,300}\.go:\d+(?= \+0x[0-9a-f])"),
+    re.compile(
+        r"\bat (?:(?:async|new) ){0,2}[^\s()\"\\]{1,200}(?: \[as [^\s\]\"\\]{1,100}\])?"
+        r" \([^\n()\"]{1,300}\.[cm]?[jt]s:\d+:\d+\)"
+    ),
+    re.compile(r"\bat (?:async )?(?:file://)?(?:/|[A-Za-z]:\\)[^\s()]{1,300}\.[cm]?[jt]s:\d+:\d+"),
+    # Go. Frames of the runtime itself are the same for every error.
+    re.compile(
+        rf"{_PATH_START}(?![\w./-]{{0,300}}/src/runtime/)[\w./-]{{1,300}}\.go:\d+"
+        r"(?= (?:\+|&#43;)0x[0-9a-f])"
+    ),
     # Ruby
-    re.compile(r"(?<![\w./-])[\w./-]{1,300}\.rb:\d+:in (?=[`']|&#39;|&#x27;)"),
+    re.compile(rf"{_PATH_START}[\w./-]{{1,300}}\.rb:\d+:in (?=[`']|&#39;|&#x27;)"),
     # PHP
     re.compile(
         r"(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:"
@@ -91,7 +101,11 @@ _ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
     # ASP.NET
     re.compile(r"Server Error in '[^'\n]{0,200}' Application", re.IGNORECASE),
     re.compile(r"Stack Trace:", re.IGNORECASE),
-    re.compile(r"\bat [^\n()]{1,300}\([^\n()]{0,300}\) in [^\n]{1,300}?:line \d+"),
+    re.compile(r"\bat [^\s()]{1,300}\([^\n()]{0,300}\) in [^\n]{1,300}?:line \d+"),
+    # Without debug symbols, only the names of the methods are left.
+    re.compile(
+        rf"\bat {_DOTNET_METHOD}\([^\n()]{{0,300}}\)(?=(?:\s|\\[rn]){{1,10}}at {_DOTNET_METHOD}\()"
+    ),
     # Database errors
     re.compile(
         r"You have an error in your SQL syntax|syntax error at or near"

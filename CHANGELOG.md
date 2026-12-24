@@ -14,6 +14,12 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `LIB-001`: JavaScript libraries with known vulnerabilities, such as old versions of jQuery.
 - `COR-001`: CORS headers that let untrusted origins read the data of logged-in users.
 
+### Fixed
+
+- `DSC-002` leaves out the text before a stack trace. It could differ on every request, so that
+  `--baseline` reported a known error page as new.
+- `DSC-002` recognises .NET stack traces without file names.
+
 ---
 
 ## [0.4.0] — 2026-12-25
