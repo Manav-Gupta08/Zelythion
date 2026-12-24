@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from zelythion.checks.base import OWASP_A02, BaseCheck, is_html_page
 from zelythion.http_client import HttpResponse
 from zelythion.models import DetectionMethod, Finding, Severity
+from zelythion.utils import redact_text
 
 # Ways to run an injected script, in the order in which they are reported.
 _INLINE = "inline scripts"
@@ -139,6 +140,7 @@ class WeakCSPCheck(BaseCheck):
         if rules:
             observed = f"Allows {', '.join(risk for risk in _ALL_RISKS if risk in risks)}"
             quoted = "; ".join(" ".join([name, *sources]) for name, sources in rules)
+            quoted = redact_text(quoted)  # Before a cut could split a token.
             if len(quoted) > _MAX_QUOTED_LENGTH:
                 quoted = f"{quoted[:_MAX_QUOTED_LENGTH]}..."
             summary = f"Rules for scripts: {quoted}"

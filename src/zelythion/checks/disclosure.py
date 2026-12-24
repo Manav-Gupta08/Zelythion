@@ -133,7 +133,7 @@ def _first_match(patterns: tuple[re.Pattern[str], ...], text: str) -> str | None
     for pattern in patterns:
         match = pattern.search(window)
         if match:
-            return match.group(0)[:200]
+            return match.group(0)  # Shortened by the model, after it has removed secrets.
     return None
 
 

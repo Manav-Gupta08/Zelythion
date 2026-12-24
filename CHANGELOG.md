@@ -14,6 +14,13 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `SEC-001`: private keys, and access tokens of well-known services, in pages. Reports name the kind
   of secret, but never contain it. Such tokens are now also removed from all other evidence.
 
+### Fixed
+
+- Secrets in the path of a URL were not removed from the log of `--verbose`.
+- A token that was cut off in the evidence of `DSC-002`, or in an error message about a long URL,
+  was no longer recognised and removed. Long evidence of `DSC-002` can count as new once with
+  `--baseline`, because it is no longer cut off.
+
 ---
 
 ## [0.5.0] — 2026-12-25

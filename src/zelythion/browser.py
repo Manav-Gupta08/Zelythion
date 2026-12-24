@@ -41,7 +41,7 @@ from zelythion.errors import RenderError
 from zelythion.http_client import BoundedHttpClient, HttpResponse
 from zelythion.page import parse_html
 from zelythion.scope import MAX_URL_LENGTH
-from zelythion.utils import display_url
+from zelythion.utils import display_url, redact_text, truncate
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page, Playwright, Request, Route
@@ -351,7 +351,8 @@ class BrowserRenderer:
                 _READ_LINKS, _MAX_LINKS_PER_PAGE
             )
         if not page.url.startswith(("http://", "https://")):
-            raise RenderError(f"a script replaced the page with {page.url[:100]}")
+            address = truncate(redact_text(page.url), 100)
+            raise RenderError(f"a script replaced the page with {address}")
 
         rendered = parse_html(html)
         # The browser has resolved these URLs. Where the page tried to go counts too.

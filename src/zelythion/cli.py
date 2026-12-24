@@ -39,6 +39,7 @@ from zelythion.orchestrator import ScanOrchestrator
 from zelythion.reporting import generate_html_report, generate_json_report, generate_sarif_report
 from zelythion.scope import ScopeError, ScopeValidator
 from zelythion.settings import load_settings
+from zelythion.utils import redact_text
 
 app = typer.Typer(
     name="zelythion",
@@ -368,6 +369,12 @@ def _fail(message: str) -> NoReturn:
     raise typer.Exit(code=ExitCode.invalid_input)
 
 
+def _redact_log_record(record: logging.LogRecord) -> bool:
+    """Remove secrets from a log message, whatever it quotes."""
+    record.msg, record.args = redact_text(record.getMessage()), None
+    return True
+
+
 def _configure_logging(verbose: bool) -> None:
     """
     Show the scanner's own log messages in verbose mode only.
@@ -375,7 +382,9 @@ def _configure_logging(verbose: bool) -> None:
     Problems worth knowing about are part of the report either way.
     """
     package_logger = logging.getLogger("zelythion")
-    package_logger.handlers = [RichHandler(console=err_console, show_path=False)]
+    handler = RichHandler(console=err_console, show_path=False)
+    handler.addFilter(_redact_log_record)
+    package_logger.handlers = [handler]
     package_logger.setLevel(logging.INFO if verbose else logging.CRITICAL)
     package_logger.propagate = False
 

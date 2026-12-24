@@ -4,9 +4,14 @@ Unit tests for the redaction utilities and the models that apply them.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from zelythion import __version__
+from zelythion.checks.disclosure import VerboseErrorDisclosureCheck
+from zelythion.cli import _redact_log_record
+from zelythion.http_client import HttpResponse
 from zelythion.models import (
     Confidence,
     DetectionMethod,
@@ -17,6 +22,7 @@ from zelythion.models import (
     Severity,
 )
 from zelythion.utils import (
+    display_url,
     redact_headers,
     redact_set_cookie,
     redact_text,
@@ -148,3 +154,21 @@ class TestModelsNeverHoldSecrets:
         finding = self._finding(title="t" * 5000, description="d" * 9000)
         assert len(finding.title) == 200
         assert len(finding.description) == 4000
+
+
+def test_secrets_are_removed_before_text_is_shortened() -> None:
+    token = "ghp_" + "aB3dE6gH9k" * 3 + "mN2pQ5"
+    for length in range(120, 210):
+        assert token[:12] not in display_url(f"https://example.com/{'a' * length}/{token}")
+        body = f"Warning: {'a' * length} {token} on line 3"
+        headers = {"content-type": "text/html"}
+        response = HttpResponse("https://example.com/", 200, headers, body.encode())
+        (finding,) = VerboseErrorDisclosureCheck().run(response)
+        assert token[:12] not in finding.model_dump_json()
+
+
+def test_verbose_log() -> None:
+    token = "ghp_" + "aB3dE6gH9k" * 3 + "mN2pQ5"
+    record = logging.LogRecord("zelythion", 10, "", 0, "Got %s", (f"/x/{token}",), None)
+    assert _redact_log_record(record)
+    assert record.getMessage() == "Got /x/[REDACTED]"

@@ -80,8 +80,8 @@ def extract_links(page: HtmlPage, page_url: str) -> list[str]:
     for href in page.links:
         try:
             url = urllib.parse.urldefrag(urllib.parse.urljoin(base_url, href)).url
-        except ValueError as exc:
-            logger.debug("Ignoring malformed link %r: %s", href[:200], exc)
+        except ValueError:
+            logger.debug("Ignoring malformed link %s", display_url(href))
             continue
         if url.lower().startswith(("http://", "https://")):
             links[url] = None
