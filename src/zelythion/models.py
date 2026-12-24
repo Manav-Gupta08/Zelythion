@@ -10,8 +10,8 @@ Design principles:
   explicitly supports it.
 - No fabricated data: severity, confidence, and CVSS are never assigned
   without documented rationale.
-- Sensitive data redaction: request/response evidence is sanitized before
-  inclusion in a finding.
+- Sensitive data redaction: every field that can hold target-controlled text is
+  redacted on construction, so a model instance never contains a secret.
 - Stable identifiers: check IDs are stable across scanner versions so that
   findings can be tracked over time.
 """
@@ -19,11 +19,37 @@ Design principles:
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, field_validator
+
+from zelythion.utils import redact_headers, redact_text, redact_url_query_params, safe_excerpt
+
+# ---------------------------------------------------------------------------
+# Redacting field types
+# ---------------------------------------------------------------------------
+
+
+def _safe_text(max_length: int) -> BeforeValidator:
+    """
+    Redact and shorten a text field before validation.
+
+    Over-long values are shortened rather than rejected: their length is often
+    under the target's control, and an oversized header must not be able to
+    suppress the finding that reports it.
+    """
+
+    def clean(value: object) -> object:
+        return safe_excerpt(value, max_length) if isinstance(value, str) else value
+
+    return BeforeValidator(clean)
+
+
+SafeUrl = Annotated[str, AfterValidator(lambda url: redact_text(redact_url_query_params(url)))]
+SafeHeaders = Annotated[dict[str, str], AfterValidator(redact_headers)]
 
 # ---------------------------------------------------------------------------
 # Enumerations
@@ -53,6 +79,11 @@ class Severity(StrEnum):
 
     info = "info"
     """Observation, best-practice note, or informational finding without direct risk."""
+
+    @property
+    def rank(self) -> int:
+        """Sort position, where 0 is the most severe."""
+        return list(Severity).index(self)
 
 
 class Confidence(StrEnum):
@@ -134,25 +165,24 @@ class HttpEvidence(BaseModel):
     """
     Sanitized HTTP request/response evidence for a finding.
 
-    Sensitive headers (Authorization, Cookie, Set-Cookie values, etc.) are
-    redacted before this model is populated. Never store raw session tokens
-    or credentials here.
+    Sensitive headers (Authorization, Cookie, Set-Cookie values, etc.) and
+    sensitive URL parameters are redacted on construction.
     """
 
     model_config = {"frozen": True}
 
-    url: str = Field(description="The request URL (query parameters may be redacted).")
+    url: SafeUrl = Field(description="The request URL (query parameters may be redacted).")
     method: str = Field(default="GET", description="HTTP method.")
-    request_headers: dict[str, str] = Field(
+    request_headers: SafeHeaders = Field(
         default_factory=dict,
         description="Sanitized request headers (sensitive values redacted).",
     )
     status_code: int | None = Field(default=None, description="HTTP response status code.")
-    response_headers: dict[str, str] = Field(
+    response_headers: SafeHeaders = Field(
         default_factory=dict,
         description="Sanitized response headers (sensitive values redacted).",
     )
-    response_excerpt: str | None = Field(
+    response_excerpt: Annotated[str | None, _safe_text(2048)] = Field(
         default=None,
         max_length=2048,
         description="Short, relevant excerpt of the response body (sanitized).",
@@ -179,7 +209,7 @@ class Evidence(BaseModel):
 
     model_config = {"frozen": True}
 
-    summary: str = Field(
+    summary: Annotated[str, _safe_text(500)] = Field(
         description="One-sentence summary of what the evidence shows.",
         max_length=500,
     )
@@ -187,7 +217,7 @@ class Evidence(BaseModel):
         default=None,
         description="HTTP request/response evidence (if applicable).",
     )
-    observed_value: str | None = Field(
+    observed_value: Annotated[str | None, _safe_text(1024)] = Field(
         default=None,
         max_length=1024,
         description=(
@@ -249,6 +279,7 @@ class Finding(BaseModel):
         description="Unique finding ID for this scan run.",
     )
     check_id: str = Field(
+        pattern=r"^[A-Z]{2,6}-[0-9]{3,5}$",
         description=(
             "Stable check identifier (e.g., 'HDR-001'). "
             "Consistent across scanner versions for tracking purposes."
@@ -256,8 +287,11 @@ class Finding(BaseModel):
     )
 
     # --- Classification ---
-    title: str = Field(description="Short, human-readable finding title.", max_length=200)
-    description: str = Field(
+    title: Annotated[str, _safe_text(200)] = Field(
+        description="Short, human-readable finding title.",
+        max_length=200,
+    )
+    description: Annotated[str, _safe_text(4000)] = Field(
         description="Detailed description of the weakness and its implications.",
         max_length=4000,
     )
@@ -280,8 +314,12 @@ class Finding(BaseModel):
     )
 
     # --- Location ---
-    affected_url: str = Field(description="URL of the affected resource.")
-    affected_component: str | None = Field(
+    affected_url: SafeUrl = Field(description="URL of the affected resource.")
+    additional_urls: list[SafeUrl] = Field(
+        default_factory=list,
+        description="Other URLs where the same issue was observed during the scan.",
+    )
+    affected_component: Annotated[str | None, _safe_text(200)] = Field(
         default=None,
         description="Specific component affected (e.g., header name, cookie name).",
     )
@@ -290,7 +328,7 @@ class Finding(BaseModel):
     evidence: Evidence = Field(description="Evidence supporting this finding.")
 
     # --- Remediation ---
-    remediation: str = Field(
+    remediation: Annotated[str, _safe_text(4000)] = Field(
         description="Concrete, actionable remediation guidance.",
         max_length=4000,
     )
@@ -312,20 +350,26 @@ class Finding(BaseModel):
         description="Notes on known false-positive conditions for this check.",
     )
 
-    @field_validator("check_id")
-    @classmethod
-    def check_id_format(cls, v: str) -> str:
-        """Enforce CHECK-NNN format (e.g., HDR-001, CKI-002)."""
-        import re
-
-        if not re.match(r"^[A-Z]{2,6}-\d{3,5}$", v):
-            raise ValueError(f"check_id must match pattern [A-Z]{{2,6}}-[0-9]{{3,5}}, got: {v!r}")
-        return v
-
 
 # ---------------------------------------------------------------------------
 # Scan Result
 # ---------------------------------------------------------------------------
+
+
+class ScanStatus(StrEnum):
+    """Overall outcome of a scan."""
+
+    complete = "complete"
+    """The scan ran to the end of its configured budgets."""
+
+    timed_out = "timed_out"
+    """The scan hit max_scan_duration; results are partial."""
+
+    cancelled = "cancelled"
+    """The operator interrupted the scan; results are partial."""
+
+    failed = "failed"
+    """No page could be retrieved, so nothing was assessed."""
 
 
 class ScanStats(BaseModel):
@@ -359,7 +403,7 @@ class ScanResult(BaseModel):
     scanner_version: str = Field(description="Zelythion version that produced this scan.")
 
     # --- Target ---
-    target: str = Field(description="Normalized target URL.")
+    target: SafeUrl = Field(description="Normalized target URL.")
     scan_profile: str = Field(description="Scan profile used (passive or active).")
 
     # --- Timing ---
@@ -379,7 +423,7 @@ class ScanResult(BaseModel):
 
     # --- Results ---
     findings: list[Finding] = Field(default_factory=list)
-    errors: list[str] = Field(
+    errors: list[Annotated[str, _safe_text(1000)]] = Field(
         default_factory=list,
         description="Non-fatal errors encountered during the scan.",
     )
@@ -394,15 +438,32 @@ class ScanResult(BaseModel):
         ),
     )
 
+    @property
+    def status(self) -> ScanStatus:
+        """Overall outcome of the scan, independent of what it found."""
+        if self.cancelled:
+            return ScanStatus.cancelled
+        if self.timed_out:
+            return ScanStatus.timed_out
+        if self.stats.pages_discovered == 0:
+            return ScanStatus.failed
+        return ScanStatus.complete
+
+    def sorted_findings(self) -> list[Finding]:
+        """Return findings most severe first, then by check ID and location."""
+        return sorted(
+            self.findings,
+            key=lambda f: (f.severity.rank, f.check_id, f.affected_url, f.affected_component or ""),
+        )
+
     def findings_by_severity(self) -> dict[str, list[Finding]]:
-        """Return findings grouped by severity."""
-        groups: dict[str, list[Finding]] = {s.value: [] for s in Severity}
+        """Return findings grouped by severity, most severe first."""
+        groups: dict[str, list[Finding]] = {severity.value: [] for severity in Severity}
         for finding in self.findings:
             groups[finding.severity.value].append(finding)
         return groups
 
     def summary_counts(self) -> dict[str, int]:
-        """Return counts of findings per severity."""
-        return {
-            severity: len(findings) for severity, findings in self.findings_by_severity().items()
-        }
+        """Return the number of findings per severity, most severe first."""
+        counts = Counter(finding.severity for finding in self.findings)
+        return {severity.value: counts[severity] for severity in Severity}

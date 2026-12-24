@@ -13,7 +13,7 @@ No network requests are made.
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -28,6 +28,8 @@ from zelythion.models import (
     HttpEvidence,
     OWASPMapping,
     ScanResult,
+    ScanStats,
+    ScanStatus,
     Severity,
 )
 
@@ -245,3 +247,28 @@ class TestScanResult:
             coverage_limitations=["JavaScript rendering not evaluated."],
         )
         assert "JavaScript rendering not evaluated." in result.coverage_limitations
+
+
+class TestScanStatus:
+    def _result(
+        self, pages: int = 1, *, timed_out: bool = False, cancelled: bool = False
+    ) -> ScanResult:
+        return ScanResult(
+            scanner_version=__version__,
+            target="https://example.com",
+            scan_profile="passive",
+            started_at=datetime.now(tz=UTC),
+            stats=ScanStats(pages_discovered=pages),
+            timed_out=timed_out,
+            cancelled=cancelled,
+        )
+
+    def test_status_reflects_how_the_scan_ended(self) -> None:
+        assert self._result().status == ScanStatus.complete
+        assert self._result(pages=0).status == ScanStatus.failed
+        assert self._result(timed_out=True).status == ScanStatus.timed_out
+        assert self._result(cancelled=True, pages=0).status == ScanStatus.cancelled
+
+    def test_severity_rank_orders_most_severe_first(self) -> None:
+        assert sorted(Severity, key=lambda s: s.rank)[0] == Severity.critical
+        assert Severity.high.rank < Severity.info.rank

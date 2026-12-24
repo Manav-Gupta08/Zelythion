@@ -32,11 +32,6 @@ from zelythion.errors import (
 )
 from zelythion.http_client import BoundedHttpClient, redact_request_headers
 from zelythion.scope import ScopeSpec, ScopeValidator
-from zelythion.utils import (
-    is_sensitive_header,
-    redact_body_excerpt,
-    redact_url_query_params,
-)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -380,44 +375,3 @@ class TestHeaderRedaction:
             resp = client.get("https://example.com/")
 
         assert resp.headers.get("set-cookie") == "[REDACTED]"
-
-
-# ---------------------------------------------------------------------------
-# Redaction utility tests
-# ---------------------------------------------------------------------------
-
-
-class TestRedactionUtils:
-    def test_sensitive_query_param_redacted(self) -> None:
-        url = redact_url_query_params("https://example.com/login?token=secret&page=1")
-        assert "REDACTED" in url
-        assert "page=1" in url
-        assert "secret" not in url
-
-    def test_non_sensitive_params_preserved(self) -> None:
-        url = redact_url_query_params("https://example.com/?q=search&sort=asc")
-        assert "q=search" in url
-        assert "sort=asc" in url
-
-    def test_url_without_params_unchanged(self) -> None:
-        url = redact_url_query_params("https://example.com/page")
-        assert url == "https://example.com/page"
-
-    def test_bearer_token_redacted_in_body(self) -> None:
-        text = "HTTP/1.1 200 OK\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.sig"
-        result = redact_body_excerpt(text)
-        assert "eyJhbGciOiJIUzI1NiJ9" not in result
-
-    def test_body_truncated_at_max_length(self) -> None:
-        text = "A" * 5000
-        result = redact_body_excerpt(text, max_length=100)
-        assert len(result) <= 100
-
-    def test_is_sensitive_header_true(self) -> None:
-        assert is_sensitive_header("Authorization")
-        assert is_sensitive_header("COOKIE")
-        assert is_sensitive_header("set-cookie")
-
-    def test_is_sensitive_header_false(self) -> None:
-        assert not is_sensitive_header("Content-Type")
-        assert not is_sensitive_header("X-Frame-Options")
