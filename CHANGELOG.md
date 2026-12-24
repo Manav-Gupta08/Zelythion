@@ -12,6 +12,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `LIB-001`: JavaScript libraries with known vulnerabilities, such as old versions of jQuery.
+- `COR-001`: CORS headers that let untrusted origins read the data of logged-in users.
 
 ---
 

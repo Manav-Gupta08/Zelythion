@@ -8,6 +8,7 @@ check only needs to be added to its module's list.
 
 from zelythion.checks.base import BaseCheck
 from zelythion.checks.cookies import ALL_COOKIE_CHECKS
+from zelythion.checks.cors import ALL_CORS_CHECKS
 from zelythion.checks.csp import ALL_CSP_CHECKS
 from zelythion.checks.disclosure import ALL_DISCLOSURE_CHECKS
 from zelythion.checks.forms import ALL_FORM_CHECKS
@@ -25,11 +26,13 @@ ALL_CHECKS: tuple[BaseCheck, ...] = (
     *ALL_INTEGRITY_CHECKS,
     *ALL_FORM_CHECKS,
     *ALL_LIBRARY_CHECKS,
+    *ALL_CORS_CHECKS,
 )
 
 __all__ = [
     "ALL_CHECKS",
     "ALL_COOKIE_CHECKS",
+    "ALL_CORS_CHECKS",
     "ALL_CSP_CHECKS",
     "ALL_DISCLOSURE_CHECKS",
     "ALL_FORM_CHECKS",

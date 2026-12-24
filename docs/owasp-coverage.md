@@ -29,9 +29,15 @@ Planned items are listed separately and must not be treated as delivered coverag
 
 | Check ID | Description | Mode | Evidence Required | Limitations | Status |
 |----------|-------------|------|-------------------|-------------|--------|
+| COR-001 | CORS headers that let untrusted origins read logged-in data | Passive | Fixed header values | Sites that allow whatever origin asks are missed | ✅ |
 | — | Insecure direct object reference | Active | Enumerable IDs returning 200 | Needs authenticated session | 📋 |
 | — | Path traversal | Active | Escaped path in response or 200 on ../../ | Needs active probe | 📋 |
 | — | SSRF via URL parameter probe | Active | Out-of-band callback or a specific error | Part of A01 since the 2025 edition | 📋 |
+
+COR-001 reports the origin `null`, and `http://` origins on HTTPS sites, if credentials are allowed
+too. Origins on the visitor's own computer, such as `http://localhost:3000`, are left out. The
+scanner sends no `Origin` header. `Access-Control-Allow-Origin: *` is not reported,
+because browsers do not allow it together with a login.
 
 **Black-box limit:** Authorization decisions are server-side. Whether a user can access a resource
 depends on session state not available to a passive scanner.
@@ -172,7 +178,7 @@ that passive observation rarely triggers.
 
 | Category | Implemented Checks | Planned | Not Achievable (Black-box) |
 |----------|-------------------|---------|---------------------------|
-| A01 Broken Access Control | 0 | 3 | Many |
+| A01 Broken Access Control | 1 | 3 | Many |
 | A02 Security Misconfiguration | 13 | 0 | Few |
 | A03 Software Supply Chain Failures | 1 | 1 | Most |
 | A04 Cryptographic Failures | 7 | 0 | TLS internals |
@@ -182,7 +188,7 @@ that passive observation rarely triggers.
 | A08 Software or Data Integrity Failures | 1 | 0 | Most |
 | A09 Security Logging and Alerting Failures | 0 | 0 | All |
 | A10 Mishandling of Exceptional Conditions | 0 (partial via DSC-002) | 0 | Most |
-| **Total** | **22** | **9** | — |
+| **Total** | **23** | **9** | — |
 
 ---
 

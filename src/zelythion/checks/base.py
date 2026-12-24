@@ -30,6 +30,7 @@ from zelythion.models import (
     Severity,
 )
 
+OWASP_A01 = OWASPMapping(category_id="A01", category_name="Broken Access Control")
 OWASP_A02 = OWASPMapping(category_id="A02", category_name="Security Misconfiguration")
 OWASP_A03 = OWASPMapping(category_id="A03", category_name="Software Supply Chain Failures")
 OWASP_A04 = OWASPMapping(category_id="A04", category_name="Cryptographic Failures")
