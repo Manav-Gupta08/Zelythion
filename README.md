@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://python.org)
-[![Tests](https://img.shields.io/badge/tests-283%20passing-brightgreen.svg)](#testing)
+[![CI](https://github.com/Manav-Gupta08/Zelythion/actions/workflows/ci.yml/badge.svg)](https://github.com/Manav-Gupta08/Zelythion/actions/workflows/ci.yml)
 [![Code Style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![Type Checked: Mypy Strict](https://img.shields.io/badge/mypy-strict-blue.svg)](https://mypy.readthedocs.io/)
 
@@ -27,39 +27,39 @@ and authorized security engineers identify and remediate security weaknesses thr
 reproducible, and configurable security testing.
 
 It is grounded in the **OWASP Top 10:2025** taxonomy and produces structured, evidence-backed
-findings — not vague alerts. Every finding includes what was observed, why it matters,
-how to reproduce it, and how to fix it.
+findings — not vague alerts. Every finding includes what was observed, where, why it
+matters, and how to fix it.
 
-- **What it is:** A production-grade CLI security scanner with 17 active checks, real evidence, and honest confidence levels.
+- **What it is:** A CLI security scanner with 19 passive checks, real evidence, and honest confidence levels.
 - **What it is not:** A replacement for manual penetration testing, source-code review, or established commercial security scanners.
 
 ---
 
 ## Features
 
-### Currently Implemented & Tested
-
 - **Bounded HTTP Engine**:
-  - TLS verification enabled by default.
-  - Per-request and TCP connection timeouts.
-  - Rate limiting (token-bucket) and concurrency control.
-  - Response-size caps (2 MB default) and decompression bomb protection.
-  - Redaction of `Authorization`, `Cookie`, `Set-Cookie`, and sensitive tokens at the wire boundary.
+  - Certificate verification for every HTTPS request.
+  - Limits on requests, pages, scan time, request rate, and concurrency.
+  - Responses streamed with a 5 MB cap on decompressed data, which stops compression bombs.
+  - Time limits on complete response bodies, not only on each read, so slow servers cannot stall a scan.
 
 - **Strict Target Scope & Anti-SSRF**:
-  - Allowed schemes restricted to `https` and `http`.
-  - Automatic blocking of loopback (`127.0.0.0/8`, `::1`), private RFC 1918 blocks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), and link-local ranges (`169.254.0.0/16`).
-  - Cloud provider metadata endpoint blocking (AWS, GCP, Azure, Alibaba).
-  - Hop-by-hop redirect validation ensuring out-of-scope destinations are blocked before request dispatch.
+  - Only `https` and `http` URLs on the target's own hostname and port.
+  - Loopback, private, link-local, reserved, and cloud metadata addresses are blocked, in every notation the operating system accepts.
+  - Hostnames are resolved once, and connections go to the validated address, which prevents DNS rebinding.
+  - Every redirect is validated before it is followed.
+  - `--lab-mode` allows local test environments.
 
-- **Passive Same-Origin Crawler**:
-  - Breadth-First Search (BFS) discovery of same-origin links.
-  - Configurable crawl depth (`--depth`, default: 2) and page budgets (`--max-pages`, default: 50).
-  - Robust URL normalization, deduplication, and fragment stripping.
-  - Safe error callbacks and graceful handling of non-HTML responses.
+- **Passive Same-Host Crawler**:
+  - Breadth-first link discovery with configurable depth and page limits.
+  - Concurrent requests with results in a stable order.
+  - Never submits forms.
 
-- **Security Checks (17 Implemented Checks)**:
-  - **Security Headers (OWASP A02:2025)**:
+- **Secret Redaction**:
+  - Cookie values, credentials in headers, tokens in URLs, and private keys are removed when a finding is created, before any report exists.
+
+- **Security Checks (19)**:
+  - **Security Headers (OWASP A02:2025, HDR-004 A04:2025)**:
     - `HDR-001`: Missing Content-Security-Policy
     - `HDR-002`: Missing X-Content-Type-Options
     - `HDR-003`: Missing X-Frame-Options / frame-ancestors
@@ -75,22 +75,25 @@ how to reproduce it, and how to fix it.
     - `TLS-001`: Target accessible over plain unencrypted HTTP
     - `TLS-002`: HTTP URL without automatic HTTPS redirect
     - `TLS-003`: Sensitive path (login, account, admin, checkout) served over plain HTTP
-  - **Information Disclosure (OWASP A02 / A04:2025)**:
+    - `TLS-004`: TLS certificate expires within 14 days
+  - **Information Disclosure (OWASP A02:2025, DSC-004 A04:2025)**:
     - `DSC-001`: Directory listing exposed
     - `DSC-002`: Verbose error page / stack trace disclosure (Django, Rails, PHP, Flask, SQL)
     - `DSC-003`: Technology disclosure headers (`X-Powered-By`, `X-AspNet-Version`, etc.)
     - `DSC-004`: Mixed content on HTTPS page (HTTP resources referenced over plain HTTP)
+  - **Integrity (OWASP A08:2025)**:
+    - `SRI-001`: Third-party script or stylesheet without an integrity hash
 
 - **Reporting**:
-  - **JSON Reports**: Deterministic, machine-readable schema with timestamps, duration, scan stats, and findings sorted by severity.
-  - **Standalone HTML Reports**: Professional, responsive design with zero external CDN dependencies, embedded CSS/SVG, and strict HTML escaping to prevent XSS.
+  - **Merged findings**: an issue that affects 40 pages is one finding that lists 40 URLs.
+  - **JSON**: versioned, machine-readable schema, sorted by severity.
+  - **HTML**: a single file with no scripts and no external resources, protected by strict escaping and a Content-Security-Policy.
+  - **Terminal**: a summary that goes well with either of the above.
 
-- **Testing & Quality Assurance**:
-  - **283 passing unit tests** using `httpx.MockTransport` — zero live network requests.
-  - Strict type checking with `mypy --strict`.
-  - Ruff linting and formatting compliance.
-  - Multi-version CI matrix (Python 3.11 & 3.12).
-  - Hardened multi-stage Docker container with non-root user execution.
+### Not Implemented Yet
+
+- **Active checks** (`INJ-001`, `INJ-002`, `AUTH-001`). The `active` profile is accepted, but it runs the same passive checks and says so in the report.
+- **Authenticated scanning** and JavaScript rendering. Only pages reachable through plain links without logging in are scanned.
 
 ---
 
@@ -128,14 +131,17 @@ zelythion checks list
 # 2. Run a passive scan against an authorized target
 zelythion scan https://authorized-target.example
 
-# 3. Export report to standalone HTML file
-zelythion scan https://authorized-target.example --format html --output report.html
+# 3. Write a standalone HTML report (the format follows from the file extension)
+zelythion scan https://authorized-target.example --output report.html
 
-# 4. Export report to structured JSON
-zelythion scan https://authorized-target.example --format json --output report.json
+# 4. Pipe a JSON report into another tool
+zelythion scan https://authorized-target.example --yes --format json | jq '.findings[].title'
 
 # 5. Non-interactive CI scan with custom crawl limits
-zelythion scan https://authorized-target.example --yes --depth 3 --max-pages 100 --format json
+zelythion scan https://authorized-target.example --yes --depth 3 --max-pages 100 --output report.json
+
+# 6. Scan an application running on your own machine
+zelythion scan http://localhost:3000 --lab-mode
 ```
 
 ---
@@ -143,34 +149,43 @@ zelythion scan https://authorized-target.example --yes --depth 3 --max-pages 100
 ## CLI Reference
 
 ```
-Usage: zelythion scan <URL> [OPTIONS]
+Usage: zelythion scan [OPTIONS] <URL>
 
 Arguments:
-  URL                           Target URL (must be an authorized target)
+  URL                            Target URL (must be an authorized target)
 
 Options:
-  -p, --profile [passive|active] Scan profile               (default: passive)
-  -f, --format  [text|json|html] Report format              (default: text)
-  -o, --output  PATH             File path to write report
-  --depth       INTEGER          Maximum crawl depth (0-10) (default: 2)
-  --timeout     FLOAT            Request timeout in seconds (default: 10.0)
-  --max-pages   INTEGER          Maximum pages to crawl     (default: 50)
-  -v, --verbose                  Enable verbose logging
-  -y, --yes                      Skip authorization confirmation prompt
+  -p, --profile [passive|active] Scan profile                       (default: passive)
+  -f, --format  [text|json|html] Report format     (default: from --output, else text)
+  -o, --output  PATH             Write the report to this file
+  --depth       INTEGER          Maximum crawl depth (0-10)         (default: 2)
+  --timeout     FLOAT            Request timeout in seconds (1-120) (default: 10)
+  --max-pages   INTEGER          Maximum pages to crawl (1-500)     (default: 50)
+  --max-requests INTEGER         Maximum HTTP requests, including redirects (1-2000)
+                                 (default: 200, or twice --max-pages if higher)
+  --max-duration FLOAT           Maximum scan time in seconds       (default: 300)
+  --rate        FLOAT            Maximum requests per second        (default: 5)
+  --lab-mode                     Allow loopback and private network targets
+  --insecure                     Skip certificate verification (requires --lab-mode)
+  -v, --verbose                  Show scan settings and progress details
+  -y, --yes                      Skip the authorization confirmation prompt
   --help                         Show this message and exit
 
-Commands:
+Other commands:
   zelythion checks list          List all security checks and statuses
   zelythion --version            Display version information
 ```
 
+Reports go to stdout, and prompts, progress, and warnings go to stderr, so output can be
+piped or redirected safely.
+
 ### CI/CD Exit Codes
 Zelythion sets deterministic exit codes for automated build pipelines:
-- `0`: Scan finished cleanly with no Critical or High severity findings.
-- `1`: Scan completed with one or more High severity findings.
-- `2`: Scan completed with one or more Critical severity findings.
-- `10`: Target validation or configuration failure (e.g., SSRF destination).
-- `11`: Scan execution failure or network error.
+- `0`: Scan completed with no Critical or High severity findings.
+- `1`: The worst finding has High severity.
+- `2`: The worst finding has Critical severity. (Mistyped options also exit with `2`.)
+- `10`: The target or configuration was rejected, or authorization was not confirmed.
+- `11`: The scan failed or stopped early, or the report could not be written.
 
 ---
 
@@ -179,25 +194,29 @@ Zelythion sets deterministic exit codes for automated build pipelines:
 ```
 src/zelythion/
 ├── __init__.py           # Package version and authorization notice
-├── cli.py                # Typer CLI entry point and formatting
-├── config.py             # Pydantic-validated scan configuration & bounds
-├── scope.py              # URL validation, SSRF filters, scope allowlist
-├── errors.py             # Central exception hierarchy
-├── http_client.py        # Bounded httpx wrapper (rate limits, redirects, redaction)
-├── crawler.py            # Passive BFS same-origin crawler with deduplication
-├── orchestrator.py       # Full scan coordinator (crawl -> checks -> ScanResult)
-├── models.py             # Finding, Evidence, ScanResult, and Enums
+├── __main__.py           # Entry point for `python -m zelythion`
+├── cli.py                # Commands, output, and exit codes
+├── config.py             # Validated scan configuration and limits
+├── orchestrator.py       # Runs a scan: crawl -> checks -> ScanResult
+├── crawler.py            # Same-host breadth-first crawler
+├── http_client.py        # Bounded HTTP client (limits, redirects, redaction)
+├── transport.py          # Address validation and pinning at connection time
+├── scope.py              # URL validation, SSRF rules, scope allowlist
+├── page.py               # HTML parsing
+├── models.py             # Finding, Evidence, ScanResult, and enumerations
+├── errors.py             # Exception hierarchy
 ├── checks/
-│   ├── base.py           # BaseCheck abstract interface
+│   ├── base.py           # BaseCheck interface
 │   ├── headers.py        # HDR-001 - HDR-007 (security headers)
 │   ├── cookies.py        # CKI-001 - CKI-003 (cookie attributes)
-│   ├── tls.py            # TLS-001 - TLS-003 (transport & HTTPS checks)
-│   └── disclosure.py     # DSC-001 - DSC-004 (information disclosure)
+│   ├── tls.py            # TLS-001 - TLS-004 (transport and certificates)
+│   ├── disclosure.py     # DSC-001 - DSC-004 (information disclosure)
+│   └── integrity.py      # SRI-001 (subresource integrity)
 ├── reporting/
-│   ├── json_report.py    # Structured JSON report generator
-│   └── html_report.py    # Standalone HTML report generator (no CDN, XSS-safe)
+│   ├── json_report.py    # JSON report generator
+│   └── html_report.py    # Standalone HTML report generator
 └── utils/
-    └── __init__.py       # Redaction utilities for tokens, query params, bodies
+    └── __init__.py       # Redaction rules
 ```
 
 For detailed architectural design decisions, see [docs/architecture.md](docs/architecture.md).
@@ -208,7 +227,7 @@ For detailed architectural design decisions, see [docs/architecture.md](docs/arc
 
 - **[Security Model](docs/security-model.md)**: Details authorization gates, SSRF prevention, scope enforcement, and resource bounds.
 - **[Threat Model](docs/threat-model.md)**: Documents 7 threat scenarios, attack vectors, and implemented mitigations.
-- **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 17 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
+- **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 19 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
 - **[Testing Guide](docs/testing.md)**: Instructions for running unit tests, test coverage, and regression test suites.
 - **[Deployment Guide](docs/deployment.md)**: Hardened Docker setup, Kubernetes considerations, and CI/CD integration.
 - **[Vulnerability Disclosure](SECURITY.md)**: Responsible disclosure policy and reporting contacts.
@@ -218,7 +237,7 @@ For detailed architectural design decisions, see [docs/architecture.md](docs/arc
 ## Development
 
 ```bash
-# Run all unit tests
+# Run all tests
 pytest
 
 # Run tests with terminal coverage report
@@ -247,10 +266,9 @@ Run Zelythion inside an isolated, non-root container:
 # Build the image
 docker build -t zelythion:latest -f docker/Dockerfile .
 
-# Run scan and save HTML report to local directory
-docker run --rm -v "$(pwd)/reports:/app/reports" \
-    zelythion:latest scan https://authorized-target.example \
-    --yes --format html --output /app/reports/report.html
+# Run a scan and save the HTML report
+docker run --rm zelythion:latest scan https://authorized-target.example \
+    --yes --format html > report.html
 ```
 
 ---

@@ -9,10 +9,38 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Hostnames are resolved once per scan, and connections go to the validated address. This
+  blocks names that point to private addresses, and DNS rebinding.
+- Private addresses written in decimal, octal, hexadecimal, or shortened form
+  (`http://2130706433/`), or embedded in IPv6, are now blocked. So are `*.localhost`,
+  URLs with embedded credentials, and further cloud metadata endpoints.
+- Secrets in URLs, headers, and text are redacted when a finding is created. Previously,
+  tokens in URLs could reach JSON reports and error messages.
+- The response size limit applies while downloading. Previously, the whole response was
+  held in memory first.
+- `timeout` now limits the time taken to read a whole response body, so a server can no
+  longer stall a scan by sending data slowly.
+- The scan scope includes the port. A scan of `example.com:8443` no longer follows links to
+  other ports on the same host.
+- Text from the target can no longer inject terminal formatting or control characters.
+- HTML reports include a Content-Security-Policy.
+
 ### Added
 
+- `TLS-004`: TLS certificate expires within 14 days.
+- `SRI-001`: Third-party script or stylesheet without an integrity hash.
+- HTTPS targets are also checked for content served over plain HTTP on port 80.
+- `--lab-mode` for loopback and private network targets, and `--insecure` for self-signed
+  certificates in lab mode.
+- `--max-requests`, `--max-duration`, and `--rate` options.
+- `python -m zelythion`.
+- JSON reports contain `status` and, for each finding, `additional_urls`. The schema version
+  is now 1.1.
+- Reports state when a crawl stopped at one of its limits.
 - **Passive Same-Origin Crawler (`crawler.py`)**:
-  - Breadth-First Search (BFS) discovery of same-origin links and form action targets.
+  - Breadth-First Search (BFS) discovery of same-origin links.
   - Configurable crawl depth (`--depth`, 0–10) and page budgets (`--max-pages`, 1–500).
   - Robust URL normalization, deduplication, and fragment stripping.
   - Safe error callbacks and non-HTML response filtering.
@@ -33,7 +61,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **CLI Enhancements (`cli.py`)**:
   - Support for `--format html` and direct file export via `--output`.
   - Added `--depth` and `--max-pages` flags for crawler boundary control.
-  - Expanded `checks list` catalog displaying all 17 active checks.
+  - `checks list` shows every registered check.
   - Progress spinners and execution summary with page counts and timeout notifications.
 - **CI/CD Automation (`.github/workflows/ci.yml`)**:
   - Multi-job GitHub Actions pipeline: Ruff lint and format, Mypy strict type checking,
@@ -48,9 +76,42 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `docs/owasp-coverage.md`: Mapping of all checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
   - `docs/testing.md`: Quality assurance guide and security regression testing instructions.
   - `docs/deployment.md`: Production deployment, container hardening, and CI/CD integration guidelines.
-- **283 Passing Unit & Integration Tests**:
-  - Zero live network dependencies, fully isolated via mock transports.
-  - Code coverage maintained above the 70% threshold (76%+).
+- **Tests**:
+  - Unit tests for every module, and integration tests against local HTTP and HTTPS servers.
+  - Branch coverage of at least 95% is enforced.
+
+### Changed
+
+- Findings that differ only in their URL are merged into one finding that lists every
+  affected URL.
+- Pages are fetched concurrently, up to `max_concurrency`, within the rate limit.
+- Reports go to stdout and all other output to stderr. `--output` infers the format from the
+  file extension, and also prints a summary.
+- Exit codes match the documentation: 0, 1, 2, 10, and 11. An incomplete scan without serious
+  findings exits with 11 instead of 0.
+- Proxy environment variables are ignored, because a proxy would bypass address validation.
+- `--profile active` states that no active checks exist yet.
+- `HDR-005` maps to CWE-200 instead of CWE-116.
+- Requires Pydantic 2.10 and Typer 0.16 or later.
+- CI fails on vulnerable dependencies and on new secrets, and type checks the tests.
+
+### Fixed
+
+- Cookie checks never reported anything in real scans, because cookies were redacted before
+  the checks could read them.
+- The rate limiter allowed about twice the configured rate.
+- The scan time limit was not enforced while pages failed to load.
+- `--timeout` values below 5 seconds, and markup characters in URLs, crashed the CLI.
+- JSON written to the terminal could contain line breaks and lose text in square brackets.
+- Reports could not be redirected on systems with a non-UTF-8 console, such as Windows.
+- Plain links to `http://` pages were reported as mixed content.
+- `TLS-003` matched parts of words, such as `auth` in `/authors`.
+- A target that failed validation raised an exception instead of returning a failed scan.
+- Relative links are resolved against the final URL after redirects, and against `<base>`.
+
+### Removed
+
+- The unused `beautifulsoup4` dependency.
 
 ---
 
