@@ -4,6 +4,8 @@ Unit tests for the HTML page model.
 
 from __future__ import annotations
 
+import pytest
+
 from zelythion.page import PageResource, parse_html
 
 
@@ -48,6 +50,34 @@ class TestParseHtml:
 
     def test_uses_first_base_href(self) -> None:
         assert parse_html('<base href="/one/"><base href="/two/">').base_href == "/one/"
+
+    @pytest.mark.parametrize(
+        ("href", "expected"),
+        [
+            ("/x?a=1&copy=2&section=3&region=4", "/x?a=1&copy=2&section=3&region=4"),
+            ("/x?a=1&amp;copy=2&amp;section=3", "/x?a=1&copy=2&section=3"),
+            ("/x?a=1&unknown;&b", "/x?a=1&unknown;&b"),
+            ("/&copy;/&copy", "/\u00a9/\u00a9"),
+            ("/&#x61;&#98;", "/ab"),
+            ("/x?&", "/x?&"),
+        ],
+    )
+    def test_ampersands_in_urls_are_read_like_in_browsers(self, href: str, expected: str) -> None:
+        assert parse_html(f'<a href="{href}">').links == [expected]
+
+    def test_first_of_repeated_attributes_counts(self) -> None:
+        assert parse_html('<a href="/a" href="/b">').links == ["/a"]
+
+    def test_links_in_svg_images(self) -> None:
+        assert parse_html('<svg><a xlink:href="/a"></a></svg>').links == ["/a"]
+
+    def test_images_with_several_sources(self) -> None:
+        page = parse_html(
+            '<img src="/1.png" srcset="/2.png 1x, /3,x.png 2x,\n/4.png">'
+            '<video poster="/5.png"></video><picture><source srcset="/6.png, "></picture>'
+        )
+        urls = [resource.url for resource in page.resources]
+        assert urls == ["/1.png", "/2.png", "/3,x.png", "/4.png", "/5.png", "/6.png"]
 
     def test_attributes_without_values_tolerated(self) -> None:
         page = parse_html("<a href><script src><link rel href><base href><meta http-equiv>")

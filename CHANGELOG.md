@@ -20,6 +20,9 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `HDR-003` no longer accepts `frame-ancestors *` as protection against clickjacking.
+- Links with parameters such as `&section=`, `&region=`, or `&copy=` were read as `§ion=`,
+  `®ion=`, and `©=`, so the scanner requested the wrong URL.
+- `DSC-004` also looks at `srcset` and `poster` attributes.
 - Header checks read values the way browsers do:
   - `HDR-002` reports values such as `nosniff; x`, which browsers ignore.
   - `HDR-005` reports `unsafe-url`, `no-referrer-when-downgrade`, and invalid values, and
