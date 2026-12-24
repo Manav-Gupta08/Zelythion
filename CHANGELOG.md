@@ -11,6 +11,8 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- SARIF reports, with `--format sarif` or an output file that ends in `.sarif`, for GitHub code
+  scanning and similar services.
 - `--baseline` compares a scan with the JSON report of an earlier one. Reports mark findings as new
   or known and list those that are no longer found. Only new findings affect the exit code.
 - JSON reports contain `baseline`, and `is_new` and `new_urls` for each finding. The schema version

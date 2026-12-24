@@ -93,6 +93,7 @@ class TestOutput:
         [
             ("report.json", [], '{\n  "schema_version"'),
             ("report.html", [], "<!DOCTYPE html>"),
+            ("report.sarif", [], '{\n  "$schema"'),
             ("report.txt", [], "Scan complete"),
             ("report", ["--format", "html"], "<!DOCTYPE html>"),
             ("report.html", ["--format", "json"], '{\n  "schema_version"'),

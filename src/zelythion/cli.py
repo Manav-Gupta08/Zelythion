@@ -36,7 +36,7 @@ from zelythion.checks import ALL_CHECKS
 from zelythion.config import OutputFormat, ScanConfig, ScanProfile
 from zelythion.models import ScanResult, ScanStatus, Severity
 from zelythion.orchestrator import ScanOrchestrator
-from zelythion.reporting import generate_html_report, generate_json_report
+from zelythion.reporting import generate_html_report, generate_json_report, generate_sarif_report
 from zelythion.scope import ScopeError, ScopeValidator
 
 app = typer.Typer(
@@ -68,6 +68,7 @@ _FORMAT_BY_SUFFIX: dict[str, OutputFormat] = {
     ".json": OutputFormat.json,
     ".html": OutputFormat.html,
     ".htm": OutputFormat.html,
+    ".sarif": OutputFormat.sarif,
 }
 
 # Checks on the roadmap: (ID, name, OWASP category, mode).
@@ -401,6 +402,8 @@ def _write_report(result: ScanResult, output_format: OutputFormat, output: Path 
 def _render(result: ScanResult, output_format: OutputFormat) -> str:
     if output_format == OutputFormat.html:
         return generate_html_report(result)
+    if output_format == OutputFormat.sarif:
+        return generate_sarif_report(result)
     return generate_json_report(result)
 
 

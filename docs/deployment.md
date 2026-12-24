@@ -64,7 +64,7 @@ docker build -t zelythion:latest -f docker/Dockerfile .
 ```
 
 ### 3.2 Running Scans in Docker
-Mount a local directory to receive generated JSON or HTML reports:
+Mount a local directory to receive generated reports:
 
 ```bash
 mkdir -p reports
@@ -155,6 +155,40 @@ To fail only on new problems, commit a JSON report as the baseline:
 ```
 
 A report lists the weaknesses of the target, so commit one only to a private repository.
+
+### GitHub Code Scanning
+
+A SARIF report shows findings in the Security tab of a repository. GitHub offers this for public
+repositories, and for private ones with GitHub Code Security.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+
+steps:
+  # ... check out the repository and install Zelythion ...
+  - name: Scan
+    run: |
+      zelythion scan https://staging.authorized-target.example \
+        --yes --output zelythion.sarif
+
+  - name: Check that the scan was complete
+    id: complete
+    if: always()  # Findings make the previous step fail.
+    run: jq -e '.runs[0].invocations[0].executionSuccessful' zelythion.sarif
+
+  - name: Upload findings
+    if: always() && steps.complete.outcome == 'success'
+    uses: github/codeql-action/upload-sarif@v4
+    with:
+      sarif_file: zelythion.sarif
+```
+
+- Locations are URLs without the scheme, such as `staging.authorized-target.example/login`,
+  because GitHub expects paths. They do not lead to files in the repository.
+- GitHub closes alerts that a new report does not contain. Do not upload the report of a scan that
+  stopped early: its `executionSuccessful` is `false`.
 
 ### Exit Codes for CI/CD Gates
 Zelythion produces deterministic exit codes to allow pipeline gating:

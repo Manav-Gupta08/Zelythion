@@ -99,7 +99,8 @@ matters, and how to fix it.
   - **Merged findings**: an issue that affects 40 pages is one finding that lists 40 URLs.
   - **JSON**: versioned, machine-readable schema, sorted by severity.
   - **HTML**: a single file with no scripts and no external resources, protected by strict escaping and a Content-Security-Policy.
-  - **Terminal**: a summary that goes well with either of the above.
+  - **SARIF**: for GitHub code scanning and other services that collect findings.
+  - **Terminal**: a summary that goes well with any of the above.
 
 ### Not Implemented Yet
 
@@ -239,7 +240,8 @@ Arguments:
 
 Options:
   -p, --profile [passive|active] Scan profile                       (default: passive)
-  -f, --format  [text|json|html] Report format     (default: from --output, else text)
+  -f, --format  [text|json|html|sarif]
+                                 Report format     (default: from --output, else text)
   -o, --output  PATH             Write the report to this file
   --baseline    FILE             JSON report of an earlier scan. Findings that it already has
                                  do not affect the exit code

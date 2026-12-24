@@ -104,7 +104,7 @@ discovered link, for every redirect, and for every resolved IP address.
   `ScanResult`. In doubt, a finding counts as new.
 
 ### reporting/
-- Deterministic JSON and self-contained HTML, both rendered from `ScanResult`.
+- Deterministic JSON, self-contained HTML, and SARIF, all rendered from `ScanResult`.
 
 ### utils/
 - The redaction rules, used by every other module.

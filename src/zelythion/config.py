@@ -38,6 +38,7 @@ class OutputFormat(StrEnum):
     text = "text"
     json = "json"
     html = "html"
+    sarif = "sarif"
 
 
 class ScanConfig(BaseModel):
