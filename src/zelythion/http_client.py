@@ -31,6 +31,7 @@ import ssl
 import threading
 import time
 import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
@@ -96,6 +97,7 @@ class HttpResponse:
     - set_cookies has one entry per Set-Cookie header, including those sent by
       redirects on the way to this response.
     - redirect_chain lists the URLs that redirected here, oldest first.
+    - rendered_url is where the page's own scripts led, if it was rendered.
     """
 
     url: str
@@ -106,6 +108,7 @@ class HttpResponse:
     set_cookies: list[SetCookie] = field(default_factory=list)
     elapsed_ms: float = 0.0
     tls: TlsInfo | None = None
+    rendered_url: str | None = None
 
     @cached_property
     def text(self) -> str:
@@ -116,6 +119,11 @@ class HttpResponse:
     def page(self) -> HtmlPage:
         """The body parsed as HTML."""
         return parse_html(self.text)
+
+    def add_rendered(self, page: HtmlPage, url: str) -> None:
+        """Add what the page's scripts produced to the page."""
+        self.page = self.page.merged_with(page)
+        self.rendered_url = url
 
     @property
     def content_type(self) -> str:
@@ -253,13 +261,20 @@ class BoundedHttpClient:
         with self._count_lock:
             return self._request_count
 
-    def get(self, url: str, *, follow_redirects: bool | None = None) -> HttpResponse:
+    def get(
+        self,
+        url: str,
+        *,
+        follow_redirects: bool | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> HttpResponse:
         """
         Perform a scope-validated, bounded GET request.
 
         Args:
             url: URL to fetch. Must be in scope.
             follow_redirects: Overrides ScanConfig.follow_redirects.
+            headers: Additional request headers. They cannot replace the login.
 
         Raises:
             ScopeError: The URL is outside the authorized scope, or its host
@@ -275,7 +290,7 @@ class BoundedHttpClient:
             HttpClientError: Any other transport or protocol failure.
         """
         try:
-            return self._get(url, follow_redirects)
+            return self._get(url, follow_redirects, headers or {})
         except ZelythionError as exc:
             # Messages quote the target, which may have repeated the credentials.
             message = self._credentials.scrub(str(exc))
@@ -287,7 +302,9 @@ class BoundedHttpClient:
     # Internal
     # ------------------------------------------------------------------
 
-    def _get(self, url: str, follow_redirects: bool | None) -> HttpResponse:
+    def _get(
+        self, url: str, follow_redirects: bool | None, headers: Mapping[str, str]
+    ) -> HttpResponse:
         if follow_redirects is None:
             follow_redirects = self._config.follow_redirects
 
@@ -297,7 +314,7 @@ class BoundedHttpClient:
 
         with self._semaphore:
             while True:
-                response, location = self._send(current_url)
+                response, location = self._send(current_url, headers)
                 set_cookies.extend(response.set_cookies)
 
                 if not follow_redirects or response.status_code not in _REDIRECT_STATUSES:
@@ -348,7 +365,7 @@ class BoundedHttpClient:
                 )
             self._request_count += 1
 
-    def _send(self, url: str) -> tuple[HttpResponse, str]:
+    def _send(self, url: str, headers: Mapping[str, str]) -> tuple[HttpResponse, str]:
         """
         Send one GET request and read the response, mapping httpx exceptions.
 
@@ -361,8 +378,9 @@ class BoundedHttpClient:
         target = self._display(url)
         started = time.monotonic()
         try:
-            headers = self._credentials.headers_for(url)
-            with self._client.stream("GET", url, headers=headers) as response:
+            all_headers = httpx.Headers(headers)
+            all_headers.update(self._credentials.headers_for(url))
+            with self._client.stream("GET", url, headers=all_headers) as response:
                 tls = _tls_info(response)
                 body = self._read_body(response, target)
         except ZelythionError:

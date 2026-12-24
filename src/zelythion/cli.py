@@ -29,7 +29,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 from rich.text import Text
 
-from zelythion import AUTHORIZATION_NOTICE, __version__
+from zelythion import AUTHORIZATION_NOTICE, __version__, browser
 from zelythion.auth import parse_auth_headers
 from zelythion.checks import ALL_CHECKS
 from zelythion.config import OutputFormat, ScanConfig, ScanProfile
@@ -146,7 +146,8 @@ def scan(
         int | None,
         typer.Option(
             "--max-requests",
-            help="Maximum HTTP requests, including redirects. [default: 200, or 2x --max-pages]",
+            help="Maximum HTTP requests, including redirects. [default: 200, or 2x --max-pages; "
+            "with --render 500, or 10x --max-pages]",
             min=1,
             max=2000,
             show_default=False,
@@ -180,6 +181,14 @@ def scan(
             show_default=False,
         ),
     ] = None,
+    render: Annotated[
+        bool,
+        typer.Option(
+            "--render",
+            help="Run the scripts of each page in a headless browser, for sites built with "
+            "JavaScript. Needs Playwright.",
+        ),
+    ] = False,
     lab_mode: Annotated[
         bool,
         typer.Option(
@@ -214,6 +223,9 @@ def scan(
     if output and (output.is_dir() or not output.parent.is_dir()):
         _fail(f"Cannot write a report to {output}: not a file in an existing directory.")
 
+    if render and not browser.is_available():
+        _fail(f"--render needs Playwright. {browser.INSTALL_HINT}")
+
     try:
         config = ScanConfig(
             target=ScopeValidator(lab_mode=lab_mode).validate_target_url(target),
@@ -225,9 +237,10 @@ def scan(
             max_depth=depth,
             timeout=timeout,
             max_pages=max_pages,
-            max_requests=max_requests or max(200, 2 * max_pages),
+            max_requests=max_requests or _default_max_requests(max_pages, render),
             max_scan_duration=max_duration,
             requests_per_second=rate,
+            render=render,
             lab_mode=lab_mode,
             verify_tls=not insecure,
             verbose=verbose,
@@ -270,6 +283,13 @@ def scan(
 
     _write_report(result, output_format, output)
     raise typer.Exit(code=_exit_code(result))
+
+
+def _default_max_requests(max_pages: int, render: bool) -> int:
+    """Allow for redirects and, when rendering, for the data that pages load."""
+    if render:
+        return min(2000, max(500, 10 * max_pages))
+    return max(200, 2 * max_pages)
 
 
 def _fail(message: str) -> NoReturn:

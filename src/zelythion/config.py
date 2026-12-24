@@ -148,6 +148,10 @@ class ScanConfig(BaseModel):
     )
 
     # --- Behaviour flags ---
+    render: bool = Field(
+        default=False,
+        description="Run the scripts of each page in a headless browser to find more content.",
+    )
     lab_mode: bool = Field(
         default=False,
         description=(

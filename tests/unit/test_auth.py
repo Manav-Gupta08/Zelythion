@@ -129,6 +129,19 @@ class TestWhereCredentialsAreSent:
         sent = self._requests("http://example.com/", "http://example.com/", TARGET)
         assert sent == {"http://example.com/": COOKIE, TARGET: COOKIE}
 
+    def test_not_replaced_by_the_headers_of_a_request(self) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200)
+
+        scope = ScopeValidator().build_scope_from_target(TARGET)
+        with BoundedHttpClient(_config(), scope, httpx.MockTransport(handler)) as client:
+            client.get(TARGET, headers={"Cookie": "sid=other", "Accept": "text/plain"})
+        assert requests[0].headers.get_list("cookie") == [COOKIE]
+        assert requests[0].headers.get_list("accept") == ["text/plain"]
+
     def test_not_sent_to_other_hosts_by_a_redirect(self) -> None:
         hosts: list[str] = []
 

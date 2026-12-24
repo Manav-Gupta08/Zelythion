@@ -67,6 +67,19 @@ class HtmlPage:
         except ValueError:
             return page_url
 
+    def merged_with(self, rendered: HtmlPage) -> HtmlPage:
+        """
+        Return this page with the links and resources that its scripts added.
+
+        What the server sent is kept, because scripts can also remove elements.
+        """
+        return HtmlPage(
+            base_href=self.base_href or rendered.base_href,
+            links=list(dict.fromkeys([*self.links, *rendered.links])),
+            resources=list(dict.fromkeys([*self.resources, *rendered.resources])),
+            has_meta_csp=self.has_meta_csp or rendered.has_meta_csp,
+        )
+
 
 class _PageParser(HTMLParser):
     def __init__(self) -> None:

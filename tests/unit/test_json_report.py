@@ -176,6 +176,12 @@ class TestReportStructure:
         assert doc["summary"]["by_severity"]["medium"] == 2
         assert doc["summary"]["by_severity"]["low"] == 0
 
+    @pytest.mark.parametrize("field", ["authenticated", "rendered"])
+    def test_says_how_the_scan_was_run(self, field: str) -> None:
+        for value in (True, False):
+            result = _make_result().model_copy(update={field: value})
+            assert json.loads(generate_json_report(result))[field] is value
+
     def test_coverage_limitations_included(self) -> None:
         doc = json.loads(generate_json_report(_make_result()))
         assert "JS not evaluated." in doc["coverage_limitations"]

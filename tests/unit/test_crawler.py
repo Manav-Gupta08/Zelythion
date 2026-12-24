@@ -17,13 +17,20 @@ No live network requests are made.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import httpx
 
 from zelythion.config import ScanConfig
-from zelythion.crawler import CrawlIterator, PassiveCrawler, dedup_key, extract_links
-from zelythion.http_client import BoundedHttpClient
+from zelythion.crawler import (
+    CrawlIterator,
+    PassiveCrawler,
+    RenderCallback,
+    dedup_key,
+    extract_links,
+)
+from zelythion.errors import RenderError, ZelythionError
+from zelythion.http_client import BoundedHttpClient, HttpResponse
 from zelythion.page import parse_html
 from zelythion.scope import ScopeSpec, ScopeValidator
 
@@ -354,6 +361,7 @@ class _Site:
         max_depth: int = 3,
         max_requests: int = 100,
         max_concurrency: int = 5,
+        render: RenderCallback | None = None,
     ) -> tuple[list[str], CrawlIterator, list[str]]:
         """Crawl from the root and return (final paths, iterator, errors)."""
         target = "https://example.com/"
@@ -369,7 +377,11 @@ class _Site:
         errors: list[str] = []
         with BoundedHttpClient(config, scope, _transport(self)) as client:
             crawler = PassiveCrawler(
-                config, scope, client, on_error=lambda url, exc: errors.append(str(exc))
+                config,
+                scope,
+                client,
+                on_error=lambda url, exc: errors.append(f"{url}: {exc}"),
+                render=render,
             )
             pages = crawler.crawl(target)
             paths = [httpx.URL(page.url).path for page in pages]
@@ -439,6 +451,45 @@ class TestQueueing:
         _, pages, _ = site.crawl(max_pages=1, max_requests=10)
         assert pages._queued == 10
         assert pages.summary.urls_skipped_budget == 5000
+
+
+class TestRendering:
+    def test_only_new_html_pages_are_rendered(self) -> None:
+        site = _Site(
+            {
+                "/": ["/a", "/old", "/data", "/missing"],
+                "/a": [],
+                "/old": _redirect("/a"),
+                "/data": httpx.Response(200, headers={"content-type": "application/json"}),
+            }
+        )
+        batches: list[list[str]] = []
+
+        def render(pages: Sequence[HttpResponse]) -> dict[str, ZelythionError]:
+            batches.append([httpx.URL(page.url).path for page in pages])
+            return {}
+
+        site.crawl(render=render)
+        assert batches == [["/"], ["/a"]]
+
+    def test_links_added_by_scripts_are_followed(self) -> None:
+        def render(pages: Sequence[HttpResponse]) -> dict[str, ZelythionError]:
+            for page in pages:
+                page.add_rendered(parse_html('<a href="/added">x</a>'), page.url)
+            return {}
+
+        site = _Site({"/": ["/served"], "/served": [], "/added": []})
+        paths, _, errors = site.crawl(render=render)
+        assert paths == ["/", "/served", "/added"]
+        assert errors == []
+
+    def test_page_that_fails_is_reported_and_still_scanned(self) -> None:
+        def render(pages: Sequence[HttpResponse]) -> dict[str, ZelythionError]:
+            return {page.url: RenderError("stuck") for page in pages if page.url.endswith("/a")}
+
+        paths, _, errors = _Site({"/": ["/a"], "/a": ["/b"], "/b": []}).crawl(render=render)
+        assert paths == ["/", "/a", "/b"]
+        assert errors == ["https://example.com/a: stuck"]
 
 
 class TestRedirectsWhileCrawling:

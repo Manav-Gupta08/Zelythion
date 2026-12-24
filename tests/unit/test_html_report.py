@@ -343,6 +343,15 @@ class TestOptionalSections:
         assert "Check &lt;i&gt;twice&lt;/i&gt;." in report
         assert 'href="javascript:' not in report
 
+    @pytest.mark.parametrize(
+        ("field", "label"), [("authenticated", "Login"), ("rendered", "JavaScript")]
+    )
+    def test_says_how_the_scan_was_run(self, field: str, label: str) -> None:
+        for value, text in ((True, "Yes"), (False, "No")):
+            report = generate_html_report(_minimal_result().model_copy(update={field: value}))
+            item = report.split(f'<span class="label">{label}</span>')[1]
+            assert item.split("</span>")[0].endswith(f">{text}")
+
     def test_errors_and_limitations_rendered(self) -> None:
         result = _minimal_result().model_copy(
             update={"errors": ["<b>timeout</b>"], "coverage_limitations": ["No JS."]}

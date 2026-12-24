@@ -50,5 +50,17 @@ class TestParseHtml:
         assert page.links == []
         assert page.resources == []
 
+    def test_merging_adds_what_scripts_created_and_keeps_what_they_removed(self) -> None:
+        served = parse_html('<a href="/a"></a><script src="/a.js"></script>')
+        csp = '<meta http-equiv="Content-Security-Policy" content="x">'
+        rendered = parse_html(
+            f'<base href="/b/">{csp}<a href="/c"></a><script src="/a.js"></script>'
+        )
+        page = served.merged_with(rendered)
+        assert page.links == ["/a", "/c"]
+        assert page.resources == [PageResource("script", "/a.js")]
+        assert page.base_href == "/b/"
+        assert page.has_meta_csp
+
     def test_malformed_declaration_keeps_earlier_results(self) -> None:
         assert parse_html('<a href="/a"><![<![').links == ["/a"]

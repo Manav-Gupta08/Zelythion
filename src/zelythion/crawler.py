@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import urllib.parse
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -48,6 +48,10 @@ logger = logging.getLogger(__name__)
 # URLs remembered for deduplication. Far above any request budget, this only
 # limits memory use on sites that generate endless links.
 _MAX_TRACKED_URLS = 20_000
+
+# Runs the scripts of pages and adds what they produce to them. Returns the errors of
+# pages that failed, by URL.
+RenderCallback = Callable[[Sequence[HttpResponse]], Mapping[str, ZelythionError]]
 
 ErrorCallback = Callable[[str, ZelythionError], None]
 
@@ -144,12 +148,14 @@ class PassiveCrawler:
         scope: ScopeSpec,
         client: BoundedHttpClient,
         on_error: ErrorCallback | None = None,
+        render: RenderCallback | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> None:
         self._config = config
         self._scope = scope
         self._client = client
         self._on_error = on_error or (lambda url, exc: None)
+        self._render = render
         self._should_stop = should_stop or (lambda: False)
 
     def crawl(self, start_url: str) -> CrawlIterator:
@@ -160,6 +166,7 @@ class PassiveCrawler:
             scope=self._scope,
             client=self._client,
             on_error=self._on_error,
+            render=self._render,
             should_stop=self._should_stop,
         )
 
@@ -181,6 +188,7 @@ class CrawlIterator:
         scope: ScopeSpec,
         client: BoundedHttpClient,
         on_error: ErrorCallback,
+        render: RenderCallback | None,
         should_stop: Callable[[], bool],
     ) -> None:
         self._config = config
@@ -188,6 +196,7 @@ class CrawlIterator:
         self._client = client
         self._validator = ScopeValidator(lab_mode=config.lab_mode)
         self._on_error = on_error
+        self._render = render
         self._should_stop = should_stop
 
         self._queue: deque[tuple[str, int]] = deque()  # (url, depth)
@@ -210,11 +219,16 @@ class CrawlIterator:
     def _crawl(self) -> Iterator[CrawlResult]:
         # Asked before every batch, because failing pages never reach the caller.
         while not self._should_stop() and (batch := self._next_batch()):
+            pages: list[tuple[HttpResponse, int, bool]] = []
             for (url, depth), outcome in zip(batch, self._fetch_all(batch), strict=True):
                 if isinstance(outcome, ZelythionError):
                     self._handle_failure(url, depth, outcome)
-                    continue
-                if self._mark_visited(outcome):
+                else:
+                    pages.append((outcome, depth, self._mark_visited(outcome)))
+            self._render_all([page for page, _, is_new in pages if is_new])
+
+            for outcome, depth, is_new in pages:
+                if is_new:
                     self.summary.pages_crawled += 1
                     self._enqueue_links(outcome, depth)
                     logger.info(
@@ -250,6 +264,15 @@ class CrawlIterator:
             return [self._fetch(batch[0][0])]
         with ThreadPoolExecutor(max_workers=len(batch)) as pool:
             return list(pool.map(self._fetch, [url for url, _ in batch]))
+
+    def _render_all(self, pages: list[HttpResponse]) -> None:
+        """Render the HTML pages. Those that fail keep the HTML from the server."""
+        pages = [page for page in pages if page.status_code == 200 and page.is_html()]
+        if self._render is None or not pages:
+            return
+        for url, error in self._render(pages).items():
+            logger.warning("%s", error)
+            self._on_error(url, error)
 
     def _fetch(self, url: str) -> HttpResponse | ZelythionError:
         try:

@@ -18,20 +18,22 @@ Design decisions:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 import httpx
 
 from zelythion import __version__
 from zelythion.auth import is_login_url
+from zelythion.browser import BrowserRenderer
 from zelythion.checks import ALL_CHECKS, BaseCheck
 from zelythion.config import ScanConfig, ScanProfile
-from zelythion.crawler import CrawlSummary, PassiveCrawler
-from zelythion.errors import ScopeError, ZelythionError
+from zelythion.crawler import CrawlIterator, CrawlSummary, PassiveCrawler
+from zelythion.errors import RenderError, ScopeError, ZelythionError
 from zelythion.http_client import BoundedHttpClient, HttpResponse
 from zelythion.models import Finding, ScanResult, ScanStats
 from zelythion.scope import ScopeValidator, effective_port
@@ -39,10 +41,13 @@ from zelythion.scope import ScopeValidator, effective_port
 logger = logging.getLogger(__name__)
 
 _LIMITATIONS: tuple[str, ...] = (
-    "JavaScript-rendered content is not evaluated.",
     "TLS cipher suites and certificate chain quality are not assessed.",
     "A scan with no findings does not mean the target is secure.",
 )
+
+_STATIC_LIMITATION = "JavaScript-rendered content is not evaluated."
+
+_RENDERED_LIMITATION = "Content that appears only after clicking or typing is not evaluated."
 
 _ANONYMOUS_LIMITATION = "Pages that require authentication are not tested."
 
@@ -98,6 +103,7 @@ class ScanOrchestrator:
         started = time.monotonic()
         summary = CrawlSummary()
         request_count = 0
+        blocked_requests = 0
         authenticated = bool(self._config.auth_headers)
 
         def out_of_time() -> bool:
@@ -119,26 +125,22 @@ class ScanOrchestrator:
             self._errors.append(f"Target validation failed: {exc}")
         else:
             with BoundedHttpClient(self._config, scope, self._transport) as client:
-                crawler = PassiveCrawler(
-                    config=self._config,
-                    scope=scope,
-                    client=client,
-                    on_error=lambda url, exc: self._errors.append(str(exc)),
-                    should_stop=out_of_time,
-                )
-                pages = crawler.crawl(start_url=target)
-                summary = pages.summary
                 try:
-                    for page in pages:
-                        if authenticated and _asks_for_login(page.response):
-                            self._login_prompts += 1
-                            self._login_failed = self._login_failed or page.depth == 0
-                        self._run_checks(page.response, self._checks)
-                        if out_of_time():
-                            break
-                    if not self._timed_out:
-                        self._check_login(client, target)
-                        self._probe_plain_http(client, target)
+                    with self._open_renderer(client) as renderer:
+                        crawler = PassiveCrawler(
+                            config=self._config,
+                            scope=scope,
+                            client=client,
+                            on_error=lambda url, exc: self._errors.append(str(exc)),
+                            render=renderer.render if renderer else None,
+                            should_stop=out_of_time,
+                        )
+                        pages = crawler.crawl(start_url=target)
+                        summary = pages.summary
+                        self._scan_pages(pages, client, renderer, target, out_of_time)
+                        blocked_requests = renderer.blocked_requests if renderer else 0
+                except RenderError as exc:
+                    self._errors.append(str(exc))
                 except KeyboardInterrupt:
                     self._cancelled = True
                 request_count = client.request_count
@@ -148,6 +150,7 @@ class ScanOrchestrator:
             target=target,
             scan_profile=self._config.profile.value,
             authenticated=authenticated,
+            rendered=self._config.render,
             started_at=started_at,
             completed_at=datetime.now(tz=UTC),
             timed_out=self._timed_out,
@@ -155,7 +158,7 @@ class ScanOrchestrator:
             login_failed=self._login_failed,
             findings=self._findings.results(),
             errors=self._errors,
-            coverage_limitations=self._limitations(summary),
+            coverage_limitations=self._limitations(summary, blocked_requests),
             stats=ScanStats(
                 total_requests=request_count,
                 pages_discovered=summary.pages_crawled,
@@ -170,6 +173,33 @@ class ScanOrchestrator:
     # Internal
     # ------------------------------------------------------------------
 
+    def _open_renderer(
+        self, client: BoundedHttpClient
+    ) -> contextlib.AbstractContextManager[BrowserRenderer | None]:
+        if self._config.render:
+            return BrowserRenderer(self._config, client)
+        return contextlib.nullcontext()
+
+    def _scan_pages(
+        self,
+        pages: CrawlIterator,
+        client: BoundedHttpClient,
+        renderer: BrowserRenderer | None,
+        target: str,
+        out_of_time: Callable[[], bool],
+    ) -> None:
+        """Run the checks on every page, then the checks of the site as a whole."""
+        for page in pages:
+            if self._config.auth_headers and _asks_for_login(page.response):
+                self._login_prompts += 1
+                self._login_failed = self._login_failed or page.depth == 0
+            self._run_checks(page.response, self._checks)
+            if out_of_time():
+                break
+        if not self._timed_out:
+            self._check_login(client, renderer, target)
+            self._probe_plain_http(client, target)
+
     def _run_checks(self, response: HttpResponse, checks: Sequence[BaseCheck]) -> None:
         for check in checks:
             try:
@@ -183,7 +213,9 @@ class ScanOrchestrator:
             for finding in findings:
                 self._findings.add(finding)
 
-    def _check_login(self, client: BoundedHttpClient, target: str) -> None:
+    def _check_login(
+        self, client: BoundedHttpClient, renderer: BrowserRenderer | None, target: str
+    ) -> None:
         """
         Report pages that asked for a login although credentials were supplied.
 
@@ -194,7 +226,10 @@ class ScanOrchestrator:
             return
         if not self._login_failed:
             try:
-                self._login_failed = _asks_for_login(client.get(target))
+                response = client.get(target)
+                if renderer:
+                    renderer.render([response])
+                self._login_failed = _asks_for_login(response)
             except ZelythionError as exc:
                 logger.debug("Could not check whether the session is still valid: %s", exc)
         self._errors.append(
@@ -225,9 +260,18 @@ class ScanOrchestrator:
             return
         self._run_checks(response, checks)
 
-    def _limitations(self, summary: CrawlSummary) -> list[str]:
+    def _limitations(self, summary: CrawlSummary, blocked_requests: int) -> list[str]:
         authenticated = bool(self._config.auth_headers)
-        limitations = [_LOGIN_LIMITATION if authenticated else _ANONYMOUS_LIMITATION, *_LIMITATIONS]
+        limitations = [
+            _RENDERED_LIMITATION if self._config.render else _STATIC_LIMITATION,
+            _LOGIN_LIMITATION if authenticated else _ANONYMOUS_LIMITATION,
+            *_LIMITATIONS,
+        ]
+        if blocked_requests:
+            limitations.append(
+                f"{blocked_requests} request(s) made by scripts were blocked or failed, so pages "
+                "that depend on them may be incomplete. Only GET requests to the target are sent."
+            )
         if summary.urls_excluded:
             reason = "are excluded by the configuration"
             if authenticated:
@@ -251,14 +295,11 @@ class ScanOrchestrator:
 
 
 def _asks_for_login(response: HttpResponse) -> bool:
-    """Return True if a page was refused for want of a login, or redirected to one."""
+    """Return True if a page was refused for want of a login, or led to one."""
     if response.status_code == 401:
         return True
-    return (
-        bool(response.redirect_chain)
-        and is_login_url(response.url)
-        and not is_login_url(response.redirect_chain[0])
-    )
+    requested_url = (response.redirect_chain or [response.url])[0]
+    return is_login_url(response.rendered_url or response.url) and not is_login_url(requested_url)
 
 
 class _FindingCollector:

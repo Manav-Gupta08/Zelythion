@@ -15,7 +15,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from zelythion import __version__, cli
+from zelythion import __version__, browser, cli
 from zelythion.checks import ALL_CHECKS
 from zelythion.config import ScanConfig
 from zelythion.models import Finding, ScanResult, ScanStats, Severity
@@ -40,6 +40,17 @@ class MockSite:
         return ScanOrchestrator(
             config, transport=httpx.MockTransport(lambda request: self.respond(request))
         )
+
+
+class _RecordOnly:
+    """Stands in for the orchestrator where the scan itself does not matter."""
+
+    def __init__(self, configs: list[ScanConfig]) -> None:
+        self._configs = configs
+
+    def __call__(self, config: ScanConfig) -> ScanOrchestrator:
+        self._configs.append(config)
+        raise KeyboardInterrupt
 
 
 @pytest.fixture()
@@ -175,6 +186,16 @@ class TestRejectedInput:
         assert message in result.stderr
         assert site.configs == []
 
+    def test_rendering_without_the_extra(
+        self, site: MockSite, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(browser, "is_available", lambda: False)
+        result = runner.invoke(cli.app, ["scan", TARGET, "--yes", "--render"])
+        assert result.exit_code == 10
+        assert "pip install" in result.stderr
+        assert "playwright install" in result.stderr
+        assert site.configs == []
+
     def test_output_directory_rejected(self, site: MockSite, tmp_path: Path) -> None:
         result = runner.invoke(cli.app, ["scan", TARGET, "--yes", "-o", str(tmp_path)])
         assert result.exit_code == 10
@@ -209,6 +230,17 @@ class TestOptions:
         self, site: MockSite, max_pages: int, max_requests: int
     ) -> None:
         runner.invoke(cli.app, ["scan", TARGET, "--yes", "--max-pages", str(max_pages)])
+        assert site.configs[0].max_requests == max_requests
+
+    @pytest.mark.parametrize(("max_pages", "max_requests"), [(10, 500), (100, 1000), (500, 2000)])
+    def test_rendering_allows_for_the_requests_of_pages(
+        self, site: MockSite, monkeypatch: pytest.MonkeyPatch, max_pages: int, max_requests: int
+    ) -> None:
+        monkeypatch.setattr(browser, "is_available", lambda: True)
+        monkeypatch.setattr(cli, "ScanOrchestrator", _RecordOnly(site.configs))
+        options = ["--render", "--max-pages", str(max_pages)]
+        runner.invoke(cli.app, ["scan", TARGET, "--yes", *options])
+        assert site.configs[0].render
         assert site.configs[0].max_requests == max_requests
 
     def test_active_profile_says_what_it_does(self, site: MockSite) -> None:

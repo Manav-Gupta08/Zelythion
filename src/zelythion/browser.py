@@ -1,0 +1,437 @@
+"""
+Zelythion page rendering.
+
+Runs the scripts of a page in a headless browser, to find links and resources
+that are not in the HTML that the server sends.
+
+The pages are untrusted, and a browser would normally send whatever requests they
+ask for. Two layers keep every request under the scanner's control:
+
+1. Requests are intercepted and answered through BoundedHttpClient, which applies
+   the scan scope, address validation, limits, and login handling. Only GET
+   requests for scripts and data are passed on.
+2. The browser itself has no network access. Its proxy is a local port that
+   refuses connections, which also stops what interception does not see, such as
+   WebSocket, WebRTC, and preconnect traffic.
+
+Each page gets a fresh browser context and a time limit. The browser's own sandbox
+stays enabled.
+
+Playwright is an optional dependency, see INSTALL_HINT.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import importlib.util
+import logging
+import socket
+import threading
+import time
+from collections.abc import Coroutine, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from zelythion.config import ScanConfig
+from zelythion.errors import RenderError, ZelythionError
+from zelythion.http_client import BoundedHttpClient, HttpResponse
+from zelythion.page import parse_html
+from zelythion.scope import MAX_URL_LENGTH
+from zelythion.utils import display_url
+
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, BrowserContext, Page, Playwright, Request, Route
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+INSTALL_HINT = (
+    'Install it with: pip install "playwright>=1.49" && playwright install --only-shell chromium'
+)
+
+_SANDBOX_HINT = (
+    "The browser cannot start its sandbox on this system. "
+    'See "Pages Built with JavaScript" in the README.'
+)
+
+# Playwright's own Chromium first, then browsers that are commonly installed.
+_BROWSER_CHANNELS: tuple[str | None, ...] = (None, "chrome", "msedge")
+
+# WebRTC would otherwise send UDP packets past the proxy. Chrome reads the second
+# flag and Playwright's headless Chromium the first, so both are needed.
+_BROWSER_ARGUMENTS = (
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
+
+# What a page needs to build its content. Images, media, and fonts are not loaded.
+_FETCHED_RESOURCE_TYPES = frozenset({"fetch", "script", "xhr"})
+
+# Request headers that decide what a server returns. Others are not passed on.
+_FORWARDED_HEADERS = frozenset({"accept", "accept-language", "x-requested-with"})
+
+# Response headers that describe the transfer rather than the content, or that the
+# HTTP client has already dealt with.
+_DROPPED_HEADERS = frozenset(
+    {"connection", "content-encoding", "content-length", "set-cookie", "transfer-encoding"}
+)
+
+# A page is finished once it has been idle for this long: no requests, and no
+# script that keeps it busy.
+_QUIET_SECONDS = 0.5
+_POLL_SECONDS = 0.05
+
+_MAX_REQUESTS_PER_PAGE = 100
+_MAX_LINKS_PER_PAGE = 5_000
+_MAX_CACHED_SCRIPT_BYTES = 50 * 1024 * 1024
+
+# Extra seconds for reading a page once its loading time is up, and for closing it.
+_GRACE_SECONDS = 5.0
+_STARTUP_SECONDS = 30.0
+
+# Playwright's locators also find links inside open shadow roots.
+_LINK_SELECTOR = "a[href], area[href]"
+_READ_LINKS = "(elements, limit) => elements.slice(0, limit).map(element => element.href)"
+
+
+def is_available() -> bool:
+    """Return True if the optional browser dependency is installed."""
+    return importlib.util.find_spec("playwright") is not None
+
+
+@dataclass
+class _PageVisit:
+    """State of one page while it is being rendered."""
+
+    response: HttpResponse
+    served: bool = False
+    request_count: int = 0
+    navigations: list[str] = field(default_factory=list)
+    pending: int = 0
+    closed: bool = False
+    last_activity: float = field(default_factory=time.monotonic)
+
+
+class BrowserRenderer:
+    """
+    Renders pages in a headless browser. Thread-safe, and meant for one scan.
+
+    Playwright objects belong to one thread, so they live on an event loop in a
+    thread of their own. That also allows a hard time limit on every page: a script
+    in an endless loop blocks its page, but not the scan.
+
+    Usage::
+
+        with BrowserRenderer(config, client) as renderer:
+            errors = renderer.render(responses)  # Updates the page of each response
+
+    Args:
+        config: Limits to enforce.
+        client: Sends the requests that pages make.
+    """
+
+    def __init__(self, config: ScanConfig, client: BoundedHttpClient) -> None:
+        self._config = config
+        self._client = client
+        self._blocked: set[tuple[str, str]] = set()
+        self._scripts: dict[str, asyncio.Task[HttpResponse | None]] = {}
+        self._script_bytes = 0
+
+        # Not larger than what the client sends at once, so that the requests of a page
+        # wait here, where they can still be dropped.
+        self._pool = ThreadPoolExecutor(max_workers=config.max_concurrency)
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._restart_lock = asyncio.Lock()
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
+        # Bound but never listening, so connections are refused for as long as the
+        # renderer exists and no other program can take the port.
+        self._dead_end = socket.socket()
+
+    def __enter__(self) -> BrowserRenderer:
+        self._dead_end.bind(("127.0.0.1", 0))
+        self._thread.start()
+        try:
+            self._run(self._start(), _STARTUP_SECONDS)
+        except BaseException as exc:
+            self.close()
+            if isinstance(exc, RenderError) or not isinstance(exc, Exception):
+                raise
+            raise RenderError(f"The browser did not start: {_first_line(exc)}") from exc
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the browser. Never raises."""
+        if self._loop.is_closed():
+            return
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        with contextlib.suppress(Exception):
+            self._run(self._stop(), 3 * _GRACE_SECONDS)
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join()
+        self._loop.close()
+        self._dead_end.close()
+
+    @property
+    def blocked_requests(self) -> int:
+        """Number of distinct requests that pages wanted to make but were not sent."""
+        return len(self._blocked)
+
+    def render(self, responses: Sequence[HttpResponse]) -> dict[str, RenderError]:
+        """
+        Run the scripts of pages concurrently and add what they produce to the pages.
+
+        Returns:
+            The errors of pages that could not be rendered, by URL. Those pages are
+            left as they were.
+        """
+        return self._run(self._render_all(responses))
+
+    # ------------------------------------------------------------------
+    # Event loop
+    # ------------------------------------------------------------------
+
+    def _run(self, coroutine: Coroutine[Any, Any, T], timeout: float | None = None) -> T:
+        """Run a coroutine on the browser thread and wait for its result."""
+        future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+        try:
+            return future.result(timeout)
+        except BaseException:
+            future.cancel()
+            raise
+
+    async def _start(self) -> None:
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as exc:
+            raise RenderError(f"Rendering needs Playwright. {INSTALL_HINT}") from exc
+        self._playwright = await async_playwright().start()
+        self._browser = await self._launch(self._playwright)
+
+    async def _launch(self, playwright: Playwright) -> Browser:
+        port = self._dead_end.getsockname()[1]
+        problems = []
+        for channel in _BROWSER_CHANNELS:
+            try:
+                return await playwright.chromium.launch(
+                    channel=channel,
+                    chromium_sandbox=True,
+                    # Browsers reach local addresses without the proxy unless told otherwise.
+                    proxy={"server": f"http://127.0.0.1:{port}", "bypass": "<-loopback>"},
+                    args=list(_BROWSER_ARGUMENTS),
+                    handle_sigint=False,  # Ctrl+C stops the scan, which closes the browser.
+                )
+            except Exception as exc:
+                problems.append(exc)
+        if any(_is_sandbox_problem(problem) for problem in problems):
+            raise RenderError(_SANDBOX_HINT)
+        raise RenderError(
+            f"No usable browser was found ({_first_line(problems[0])}). {INSTALL_HINT}"
+        )
+
+    async def _stop(self) -> None:
+        if self._browser is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._browser.close(), _GRACE_SECONDS)
+        if self._playwright is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._playwright.stop(), _GRACE_SECONDS)
+        # Requests of pages that were closed early may still be waiting for an answer.
+        tasks = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
+
+    async def _render_all(self, responses: Sequence[HttpResponse]) -> dict[str, RenderError]:
+        errors = await asyncio.gather(*(self._try_render(response) for response in responses))
+        return {
+            response.url: error for response, error in zip(responses, errors, strict=True) if error
+        }
+
+    async def _try_render(self, response: HttpResponse) -> RenderError | None:
+        name = display_url(response.url)
+        try:
+            async with asyncio.timeout(self._config.timeout + 4 * _GRACE_SECONDS):
+                await self._render(response)
+        except TimeoutError:
+            return RenderError(f"Rendering {name} took too long.")
+        except Exception as exc:
+            return RenderError(f"Could not render {name}: {_first_line(exc)}")
+        return None
+
+    async def _render(self, response: HttpResponse) -> None:
+        browser = await self._usable_browser()
+        context = await browser.new_context(service_workers="block", accept_downloads=False)
+        visit = _PageVisit(response)
+        try:
+            async with asyncio.timeout(self._config.timeout + _GRACE_SECONDS):
+                await self._visit(context, visit)
+        finally:
+            visit.closed = True
+            await self._close_context(browser, context)
+
+    async def _usable_browser(self) -> Browser:
+        """Return the running browser, starting a new one if it has crashed."""
+        async with self._restart_lock:
+            if self._playwright is None or self._browser is None:
+                raise RenderError("The browser is not running.")
+            if not self._browser.is_connected():
+                self._browser = await self._launch(self._playwright)
+            return self._browser
+
+    async def _close_context(self, browser: Browser, context: BrowserContext) -> None:
+        try:
+            await asyncio.wait_for(context.close(), _GRACE_SECONDS)
+        except Exception as exc:
+            # A page that cannot be closed would keep using the CPU.
+            logger.debug("Restarting the browser: %s", exc)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(browser.close(), _GRACE_SECONDS)
+
+    async def _visit(self, context: BrowserContext, visit: _PageVisit) -> None:
+        page = await context.new_page()
+
+        async def handle(route: Route) -> None:
+            visit.pending += 1
+            try:
+                await self._answer(route, page, visit)
+            except Exception as exc:
+                # The page was closed while its request was being answered.
+                logger.debug("Request made by a page was dropped: %s", _first_line(exc))
+            finally:
+                visit.pending -= 1
+                visit.last_activity = time.monotonic()
+
+        await context.route("**/*", handle)
+        await self._load(page, visit)
+
+        rendered = parse_html(await page.content())
+        links = await page.locator(_LINK_SELECTOR).evaluate_all(_READ_LINKS, _MAX_LINKS_PER_PAGE)
+        # The browser has resolved these URLs. Where the page tried to go counts too.
+        candidates = [*links, *visit.navigations, page.url]
+        rendered.links = [
+            url for url in candidates if isinstance(url, str) and len(url) <= MAX_URL_LENGTH
+        ]
+        visit.response.add_rendered(rendered, url=(visit.navigations or [page.url])[-1])
+
+    async def _load(self, page: Page, visit: _PageVisit) -> None:
+        """
+        Load a page and wait until it stops requesting data, or its time is up.
+
+        Playwright's own load states are not used, because they never arrive on a page
+        that tries to navigate elsewhere.
+        """
+        url = visit.response.url
+        try:
+            async with asyncio.timeout(self._config.timeout):
+                await page.goto(url, wait_until="commit", timeout=0)
+                while visit.pending or time.monotonic() - visit.last_activity < _QUIET_SECONDS:
+                    await asyncio.sleep(_POLL_SECONDS)
+                    asked = time.monotonic()
+                    await page.evaluate("0")  # Answered once running scripts are done.
+                    if time.monotonic() - asked > _POLL_SECONDS:
+                        visit.last_activity = time.monotonic()
+        except TimeoutError:
+            logger.debug("Page was still loading after its time limit: %s", display_url(url))
+        except Exception as exc:
+            # Raised when a script navigates away early. What was built so far counts.
+            logger.debug("Page did not load completely: %s", _first_line(exc))
+
+    # ------------------------------------------------------------------
+    # Requests made by pages
+    # ------------------------------------------------------------------
+
+    async def _answer(self, route: Route, page: Page, visit: _PageVisit) -> None:
+        """Decide what a page receives for a request."""
+        request = route.request
+        if request.is_navigation_request():
+            await self._answer_navigation(route, page, visit)
+        elif request.resource_type == "stylesheet":
+            # Some scripts wait for their styles, but the styles do not matter.
+            await route.fulfill(status=200, content_type="text/css", body="")
+        elif request.resource_type not in _FETCHED_RESOURCE_TYPES:
+            await route.abort()
+        elif resource := await self._fetch(request, visit):
+            await _fulfill(route, resource)
+        else:
+            self._blocked.add((request.method, request.url.partition("?")[0]))
+            await route.abort()
+
+    async def _answer_navigation(self, route: Route, page: Page, visit: _PageVisit) -> None:
+        request = route.request
+        if request.frame != page.main_frame:
+            await route.abort()  # Frames and new windows.
+        elif not visit.served:
+            visit.served = True
+            await _fulfill(route, visit.response)
+        else:
+            # Staying on the page keeps its findings and its URL together. The
+            # destination is crawled as a link instead. "No Content" leaves the page
+            # as it is, while aborting would replace it with an error page.
+            if request.method == "GET":
+                visit.navigations.append(request.url)
+            await route.fulfill(status=204)
+
+    async def _fetch(self, request: Request, visit: _PageVisit) -> HttpResponse | None:
+        """Fetch a resource through the HTTP client. Returns None if it is not allowed."""
+        visit.request_count += 1
+        if request.method != "GET" or visit.request_count > _MAX_REQUESTS_PER_PAGE:
+            return None
+        headers = {k: v for k, v in request.headers.items() if k.lower() in _FORWARDED_HEADERS}
+        if request.resource_type != "script":
+            return await self._loop.run_in_executor(
+                self._pool, self._get, request.url, headers, visit
+            )
+
+        # Pages of one site share most of their scripts.
+        task = self._scripts.get(request.url)
+        if task is None:
+            task = asyncio.create_task(self._fetch_script(request.url, headers))
+            self._scripts[request.url] = task
+        return await asyncio.shield(task)
+
+    async def _fetch_script(self, url: str, headers: dict[str, str]) -> HttpResponse | None:
+        script = await self._loop.run_in_executor(self._pool, self._get, url, headers)
+        self._script_bytes += len(script.body) if script else 0
+        if self._script_bytes > _MAX_CACHED_SCRIPT_BYTES:
+            self._scripts.clear()
+            self._script_bytes = 0
+        return script
+
+    def _get(
+        self, url: str, headers: dict[str, str], visit: _PageVisit | None = None
+    ) -> HttpResponse | None:
+        """Send a request, unless the page that wanted it is gone by now."""
+        if visit is not None and visit.closed:
+            return None
+        try:
+            return self._client.get(url, headers=headers)
+        except ZelythionError as exc:
+            logger.debug("Request made by a page was not answered: %s", exc)
+            return None
+
+
+async def _fulfill(route: Route, response: HttpResponse) -> None:
+    headers = {k: v for k, v in response.headers.items() if k not in _DROPPED_HEADERS}
+    await route.fulfill(status=response.status_code, headers=headers, body=response.body)
+
+
+def _is_sandbox_problem(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "usable sandbox" in text or "sandboxing failed" in text or "running as root" in text
+
+
+def _first_line(exc: BaseException) -> str:
+    """Return the first line of an error. Playwright adds long call logs after it."""
+    return (str(exc).strip() or type(exc).__name__).splitlines()[0]

@@ -620,6 +620,10 @@ def _render_report(result: ScanResult) -> str:
             <span class="value">{"Yes" if result.authenticated else "No"}</span>
         </div>
         <div class="header-meta-item">
+            <span class="label">JavaScript</span>
+            <span class="value">{"Yes" if result.rendered else "No"}</span>
+        </div>
+        <div class="header-meta-item">
             <span class="label">Started</span>
             <span class="value">{_fmt_dt(result.started_at)}</span>
         </div>
@@ -647,9 +651,9 @@ def _render_report(result: ScanResult) -> str:
         <strong>⚠ Authorization &amp; Limitation Notice</strong>
         This report was produced by Zelythion for authorized security testing only.
         A scan with no findings does not guarantee the target is secure — coverage
-        is limited to passive observable checks. Active testing and
-        JavaScript-rendered content are not evaluated, and pages that require a
-        login are only covered if the scan was given one.
+        is limited to passive observable checks. Active testing is not performed.
+        Content created by JavaScript, and pages that require a login, are only
+        covered if the scan was set up for them.
     </div>
 
     <section class="report-section" id="summary">

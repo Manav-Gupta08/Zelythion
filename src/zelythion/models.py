@@ -412,6 +412,10 @@ class ScanResult(BaseModel):
         default=False,
         description="True if the scan was run with login credentials.",
     )
+    rendered: bool = Field(
+        default=False,
+        description="True if pages were rendered in a browser.",
+    )
 
     # --- Timing ---
     started_at: datetime = Field(description="UTC scan start time.")

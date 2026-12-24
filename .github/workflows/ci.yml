@@ -63,6 +63,10 @@ jobs:
           cache: pip
       - name: Install package and dev dependencies
         run: pip install -e ".[dev]"
+      - name: Install a browser for the rendering tests
+        run: playwright install --with-deps --only-shell chromium
+      - name: Allow the browser's sandbox to create namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run tests with coverage
         run: |
           pytest tests/ -v --tb=short \
