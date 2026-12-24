@@ -9,6 +9,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.5.0] — 2026-12-25
+
 ### Added
 
 - `LIB-001`: JavaScript libraries with known vulnerabilities, such as old versions of jQuery.
@@ -209,7 +213,8 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Typer CLI entry point with `scan` and `checks list` subcommands.
 - Initial unit tests and documentation.
 
-[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.2.0
