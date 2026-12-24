@@ -12,6 +12,7 @@ import asyncio
 import os
 import socket
 import threading
+from pathlib import Path
 
 import httpx
 import pytest
@@ -212,7 +213,9 @@ class TestRequestsStayUnderControl:
         try:
             with _renderer(_Site({})):
                 pass
-        except RenderError:
+        except RenderError as exc:
+            if browser._NOT_FOUND not in str(exc):
+                raise
             pytest.skip(f"browser {channel or 'chromium'} is not installed")
         contacts: list[str] = []
         with (
@@ -316,9 +319,10 @@ class TestLogin:
 
 class TestRenderer:
     def test_missing_browser_fails_the_scan_with_a_hint(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        monkeypatch.setattr(browser, "_BROWSER_CHANNELS", ("no-such-browser",))
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+        monkeypatch.setattr(browser, "_BROWSER_CHANNELS", (None,))
         result = _scan(_Site({"/": "x"}))
         assert result.status == ScanStatus.failed
         assert "playwright install" in result.errors[0]

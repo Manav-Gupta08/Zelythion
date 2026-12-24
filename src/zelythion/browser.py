@@ -52,6 +52,8 @@ INSTALL_HINT = (
     'Install it with: pip install "playwright>=1.49" && playwright install --only-shell chromium'
 )
 
+_START_FAILURE = "The browser did not start"
+_NOT_FOUND = "No browser was found"
 _SANDBOX_HINT = (
     "The browser cannot start its sandbox on this system. "
     'See "Pages Built with JavaScript" in the README.'
@@ -90,7 +92,11 @@ _MAX_CACHED_SCRIPT_BYTES = 50 * 1024 * 1024
 
 # Extra seconds for reading a page once its loading time is up, and for closing it.
 _GRACE_SECONDS = 5.0
-_STARTUP_SECONDS = 30.0
+
+# The first start after an installation or a reboot can take more than 30 seconds.
+_LAUNCH_SECONDS = 60.0
+# Limits the startup as a whole. Leaves every browser enough time to fail.
+_STARTUP_SECONDS = 200.0
 
 # Playwright's locators also find links inside open shadow roots.
 _LINK_SELECTOR = "a[href], area[href]"
@@ -161,7 +167,7 @@ class BrowserRenderer:
             self.close()
             if isinstance(exc, RenderError) or not isinstance(exc, Exception):
                 raise
-            raise RenderError(f"The browser did not start: {_first_line(exc)}") from exc
+            raise RenderError(f"{_START_FAILURE}: {_first_line(exc)}") from exc
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -226,15 +232,17 @@ class BrowserRenderer:
                     # Browsers reach local addresses without the proxy unless told otherwise.
                     proxy={"server": f"http://127.0.0.1:{port}", "bypass": "<-loopback>"},
                     args=list(_BROWSER_ARGUMENTS),
+                    timeout=_LAUNCH_SECONDS * 1000,
                     handle_sigint=False,  # Ctrl+C stops the scan, which closes the browser.
                 )
             except Exception as exc:
                 problems.append(exc)
         if any(_is_sandbox_problem(problem) for problem in problems):
             raise RenderError(_SANDBOX_HINT)
-        raise RenderError(
-            f"No usable browser was found ({_first_line(problems[0])}). {INSTALL_HINT}"
-        )
+        for problem in problems:
+            if not _is_missing(problem):
+                raise RenderError(f"{_START_FAILURE}: {_first_line(problem)}")
+        raise RenderError(f"{_NOT_FOUND}. {INSTALL_HINT}")
 
     async def _stop(self) -> None:
         if self._browser is not None:
@@ -425,6 +433,12 @@ class BrowserRenderer:
 async def _fulfill(route: Route, response: HttpResponse) -> None:
     headers = {k: v for k, v in response.headers.items() if k not in _DROPPED_HEADERS}
     await route.fulfill(status=response.status_code, headers=headers, body=response.body)
+
+
+def _is_missing(exc: Exception) -> bool:
+    """Return True if a browser could not be started because it is not installed."""
+    text = str(exc).lower()
+    return "executable doesn't exist" in text or "is not found at" in text
 
 
 def _is_sandbox_problem(exc: Exception) -> bool:

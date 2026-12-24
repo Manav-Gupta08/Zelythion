@@ -52,6 +52,8 @@ class TestStartup:
         ("problem", "advice"),
         [
             ("Executable doesn't exist at /x\nCall log: ...", "playwright install"),
+            ("Chromium distribution 'chrome' is not found at /x\nRun ...", "playwright install"),
+            ("Timeout 60000ms exceeded.\nCall log: ...", "did not start: Timeout 60000ms"),
             ("Chromium sandboxing failed!\nCall log: ...", "sandbox"),
             ("Target closed\n[err] No usable sandbox! If you are running ...", "sandbox"),
             ("Target closed\n[err] Running as root without --no-sandbox is ...", "sandbox"),
@@ -68,6 +70,16 @@ class TestStartup:
         assert advice in str(caught.value)
         assert "Call log" not in str(caught.value)
         assert all(call.kwargs["chromium_sandbox"] for call in launch.await_args_list)
+
+    def test_browser_that_fails_is_named_rather_than_missing_ones(self) -> None:
+        missing = RuntimeError("Executable doesn't exist at /x")
+        launch = AsyncMock(side_effect=[missing, RuntimeError("Timeout exceeded."), missing])
+        playwright = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+        renderer = _renderer()
+        renderer._dead_end.bind(("127.0.0.1", 0))
+        with pytest.raises(RenderError, match="did not start: Timeout exceeded"):
+            asyncio.run(renderer._launch(cast("Playwright", playwright)))
+        renderer._dead_end.close()
 
     def test_browser_that_hangs_is_given_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def hang(self: BrowserRenderer) -> None:
