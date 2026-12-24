@@ -44,7 +44,17 @@ _SEARCH_WINDOW = 200_000
 
 # Patterns indicative of a web server directory listing.
 _DIR_LISTING_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Apache, nginx, lighttpd, and http-server
     re.compile(r"<(?:title|h1)>Index of /[^<]{0,200}", re.IGNORECASE),
+    # Python and Tomcat
+    re.compile(r"<title>Directory listing for \[?/[^<]{0,200}", re.IGNORECASE),
+    # Jetty
+    re.compile(r"<title>Directory: /[^<]{0,200}", re.IGNORECASE),
+    # Express
+    re.compile(r"<title>listing directory /[^<]{0,200}", re.IGNORECASE),
+    # IIS, whose root has no parent link
+    re.compile(r"<h1>[^<]{1,200} - /[^<]{0,200}</h1><hr>\s{0,10}<pre>", re.IGNORECASE),
+    re.compile(r"\[To Parent Directory\]</a>", re.IGNORECASE),
     re.compile(r"<a href=\"\.\./\">\.\./</a>", re.IGNORECASE),
     re.compile(r"Parent Directory</a>", re.IGNORECASE),
 )

@@ -23,6 +23,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `DSC-001` recognises the directory listings of Python, Tomcat, Jetty, Express, and IIS.
 - Cookie names are cleaned of secrets and control characters in the expected value of a finding too.
 
 ---

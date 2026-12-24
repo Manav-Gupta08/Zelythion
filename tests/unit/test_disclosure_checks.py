@@ -76,6 +76,25 @@ class TestDirectoryListingCheck:
         findings = self.check.run(resp)
         assert len(findings) == 1
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "<title>Directory listing for /files/</title>",  # Python
+            "<title>Directory Listing For [/files/]</title>",  # Tomcat
+            "<title>Directory: /files/</title>",  # Jetty
+            "<title>listing directory /files</title>",  # Express
+            '<A HREF="/">[To Parent Directory]</A><br>',  # IIS
+            "<H1>localhost - /</H1><hr>\r\n\r\n<pre>",  # IIS, at the root
+        ],
+    )
+    def test_fires_on_other_servers(self, body: str) -> None:
+        assert len(self.check.run(_make_response(body=body.encode()))) == 1
+
+    @pytest.mark.parametrize("title", ["Business Directory", "Directory: our members"])
+    def test_no_finding_on_other_directories(self, title: str) -> None:
+        body = f"<title>{title}</title><h1>Listing directory for staff</h1>"
+        assert self.check.run(_make_response(body=body.encode())) == []
+
     def test_no_finding_on_normal_page(self) -> None:
         resp = _make_response()
         assert self.check.run(resp) == []
