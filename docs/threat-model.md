@@ -31,6 +31,7 @@ This threat model considers:
 | Asset | Sensitivity | Notes |
 |-------|-------------|-------|
 | Scan report | High | May contain security weaknesses of a target application |
+| Login credentials | High | Session cookies or tokens supplied with `--auth-header` |
 | Target response data | Medium | Response headers and short excerpts are stored in findings, with secrets redacted |
 | Scanner configuration | Medium | Contains target URL, scan profile, and resource limits |
 | Scanner log output | Low-Medium | Verbose output contains URLs, with secrets redacted |
@@ -196,6 +197,26 @@ system enforces.
 
 ---
 
+### T-08: Exposure or Misuse of Login Credentials
+
+**Threat:** Credentials supplied for a scan reach another host, the network in clear text, or
+a report. Or the crawler follows a link that deletes data on behalf of the logged-in account.
+
+**Mitigations:**
+- Credentials are sent only to URLs in scope, and only over HTTPS if the target uses HTTPS.
+- `Credentials.scrub()` removes them from response headers, bodies, URLs, and error messages
+  before checks run.
+- Links that could end the session or change data are not followed, and `--exclude` blocks
+  further paths. Only `GET` requests are sent.
+- Credentials can be read from a file, which keeps them out of the shell history and the
+  process list.
+
+**Residual risk:** State-changing links are recognised by name, so some can be missed. A
+target can repeat a credential in an encoding that is not recognised. Values shorter than 8
+characters are not removed from responses. Use a test account with few permissions.
+
+---
+
 ## 6. Out-of-Scope Threats (Current Version)
 
 These threats are out of scope for the current CLI-only version:
@@ -221,7 +242,7 @@ These will be addressed if an API or service layer is introduced.
 | Rate limiting enforced | `_TokenBucket` enforces `requests_per_second` |
 | Sensitive data redacted | Findings redact their own fields on construction |
 | XSS-safe HTML reports | `html.escape()` on all embedded content |
-| No credential stuffing | No login logic exists |
+| No credential stuffing | Only headers supplied by the operator are sent. Login forms are never submitted |
 | No destructive actions | Only GET requests are sent |
 
 ---

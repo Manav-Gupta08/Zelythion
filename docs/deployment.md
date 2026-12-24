@@ -105,13 +105,25 @@ Zelythion can be integrated into automated security verification workflows.
     path: zelythion-report.json
 ```
 
+To scan behind a login, store the header as a secret and pass it through a file:
+
+```yaml
+- name: Scan behind a login
+  env:
+    SCAN_LOGIN: ${{ secrets.SCAN_LOGIN }}  # For example "Cookie: session=..."
+  run: |
+    printf '%s\n' "$SCAN_LOGIN" > "$RUNNER_TEMP/login"
+    zelythion scan https://staging.authorized-target.example/account \
+      --yes --auth-header "@$RUNNER_TEMP/login" --output zelythion-report.json
+```
+
 ### Exit Codes for CI/CD Gates
 Zelythion produces deterministic exit codes to allow pipeline gating:
 - `0`: Scan completed with **no critical or high severity findings**.
 - `1`: The worst finding has **high severity**.
 - `2`: The worst finding has **critical severity**.
 - `10`: The target or configuration was rejected, or authorization was not confirmed.
-- `11`: The scan failed or stopped early, or the report could not be written.
+- `11`: The scan failed or stopped early, the login was not accepted, or the report could not be written.
 
 If a scan stops early but has already found high or critical issues, it exits with `1` or
 `2`. The JSON report's `status` field shows whether the scan was complete.

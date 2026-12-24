@@ -68,8 +68,12 @@ discovered link, for every redirect, and for every resolved IP address.
 - `AddressPinningTransport`: resolves each hostname once per scan, rejects it if any
   address is unsafe, and connects to the validated address.
 
+### auth.py
+- `Credentials`: decides which requests carry the login headers, and removes their values
+  from responses and messages.
+
 ### scope.py
-- URL normalization, scheme and port rules, and the scope allowlist.
+- URL normalization, scheme and port rules, the scope allowlist, and exclusions.
 - Classification of IP addresses, including alternative IPv4 spellings and IPv4
   addresses embedded in IPv6.
 

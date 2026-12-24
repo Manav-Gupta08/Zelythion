@@ -29,6 +29,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Scanning behind a login with `--auth-header`. Credentials are sent only to the target,
+  removed from everything it returns, and never sent over plain HTTP for HTTPS targets. A
+  login that the target does not accept fails the scan.
+- `--exclude` for paths that must not be requested.
 - `TLS-004`: TLS certificate expires within 14 days.
 - `SRI-001`: Third-party script or stylesheet without an integrity hash.
 - HTTPS targets are also checked for content served over plain HTTP on port 80.
@@ -36,8 +40,8 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   certificates in lab mode.
 - `--max-requests`, `--max-duration`, and `--rate` options.
 - `python -m zelythion`.
-- JSON reports contain `status` and, for each finding, `additional_urls`. The schema version
-  is now 1.1.
+- JSON reports contain `status`, `authenticated`, and, for each finding, `additional_urls`.
+  The schema version is now 1.2.
 - Reports state when a crawl stopped at one of its limits.
 - **Passive Same-Origin Crawler (`crawler.py`)**:
   - Breadth-First Search (BFS) discovery of same-origin links.

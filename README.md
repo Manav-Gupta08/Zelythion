@@ -55,6 +55,12 @@ matters, and how to fix it.
   - Concurrent requests with results in a stable order.
   - Never submits forms.
 
+- **Scanning Behind a Login**:
+  - Uses the session cookie or token of an account that you are logged in with. The scanner never submits login forms.
+  - Credentials go only to the target, never over plain HTTP for HTTPS targets, and are removed from reports even if the site repeats them.
+  - Links that look like "log out" or "delete" are not followed.
+  - A scan whose login is not accepted never counts as a pass.
+
 - **Secret Redaction**:
   - Cookie values, credentials in headers, tokens in URLs, and private keys are removed when a finding is created, before any report exists.
 
@@ -93,7 +99,7 @@ matters, and how to fix it.
 ### Not Implemented Yet
 
 - **Active checks** (`INJ-001`, `INJ-002`, `AUTH-001`). The `active` profile is accepted, but it runs the same passive checks and says so in the report.
-- **Authenticated scanning** and JavaScript rendering. Only pages reachable through plain links without logging in are scanned.
+- **JavaScript rendering**. Only pages reachable through plain links are scanned.
 
 ---
 
@@ -142,7 +148,29 @@ zelythion scan https://authorized-target.example --yes --depth 3 --max-pages 100
 
 # 6. Scan an application running on your own machine
 zelythion scan http://localhost:3000 --lab-mode
+
+# 7. Scan the pages behind a login, without the admin area
+zelythion scan https://authorized-target.example/account --auth-header @login.txt --exclude /admin
 ```
+
+### Scanning Behind a Login
+
+Log in with a browser, copy the session cookie from its developer tools, and save it as a
+header in a file that only you can read:
+
+```
+Cookie: session=...
+```
+
+`--auth-header 'Cookie: session=...'` works too, but leaves the session in your shell history.
+API tokens work the same way, for example as `Authorization: Bearer ...`.
+
+- Use a **test account with few permissions**. The scanner sends only `GET` requests and skips
+  links that look like they change something, but it recognises them by name and can miss some.
+  Use `--exclude` for areas that must not be touched.
+- Start from a page that requires the login. The scanner can then tell whether the session is
+  valid. If it is not, the scan is reported as failed and exits with `11`, or with `1` or `2`
+  if the pages it could reach have serious findings.
 
 ---
 
@@ -165,6 +193,10 @@ Options:
                                  (default: 200, or twice --max-pages if higher)
   --max-duration FLOAT           Maximum scan time in seconds       (default: 300)
   --rate        FLOAT            Maximum requests per second        (default: 5)
+  --auth-header HEADER           Header of a logged-in session, or @FILE to read it from a
+                                 file (repeatable)
+  --exclude     PATH             Path that must not be requested, such as /admin or
+                                 '/reports/*' (repeatable)
   --lab-mode                     Allow loopback and private network targets
   --insecure                     Skip certificate verification (requires --lab-mode)
   -v, --verbose                  Show scan settings and progress details
@@ -185,7 +217,7 @@ Zelythion sets deterministic exit codes for automated build pipelines:
 - `1`: The worst finding has High severity.
 - `2`: The worst finding has Critical severity. (Mistyped options also exit with `2`.)
 - `10`: The target or configuration was rejected, or authorization was not confirmed.
-- `11`: The scan failed or stopped early, or the report could not be written.
+- `11`: The scan failed or stopped early, the login was not accepted, or the report could not be written.
 
 ---
 
@@ -201,6 +233,7 @@ src/zelythion/
 ├── crawler.py            # Same-host breadth-first crawler
 ├── http_client.py        # Bounded HTTP client (limits, redirects, redaction)
 ├── transport.py          # Address validation and pinning at connection time
+├── auth.py               # Login headers: where they are sent, and removing them from output
 ├── scope.py              # URL validation, SSRF rules, scope allowlist
 ├── page.py               # HTML parsing
 ├── models.py             # Finding, Evidence, ScanResult, and enumerations
@@ -226,7 +259,7 @@ For detailed architectural design decisions, see [docs/architecture.md](docs/arc
 ## Security Documentation
 
 - **[Security Model](docs/security-model.md)**: Details authorization gates, SSRF prevention, scope enforcement, and resource bounds.
-- **[Threat Model](docs/threat-model.md)**: Documents 7 threat scenarios, attack vectors, and implemented mitigations.
+- **[Threat Model](docs/threat-model.md)**: Documents 8 threat scenarios, attack vectors, and implemented mitigations.
 - **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 19 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
 - **[Testing Guide](docs/testing.md)**: Instructions for running unit tests, test coverage, and regression test suites.
 - **[Deployment Guide](docs/deployment.md)**: Hardened Docker setup, Kubernetes considerations, and CI/CD integration.

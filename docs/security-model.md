@@ -32,6 +32,9 @@ The scope is derived from the target URL and applied to every link and redirect.
 | Credentials | URLs that contain a user name or password are rejected |
 | Length | URLs over 4096 characters are rejected |
 
+Paths given with `--exclude` are never requested, not even through a redirect. `/admin`
+excludes that path and everything below it, and `*` matches any characters.
+
 Links that leave the scope are never requested. URLs are normalized before
 they are compared: lowercase scheme and host, no default port, and no fragment.
 
@@ -115,7 +118,30 @@ page, the scan fails with exit code 11.
 
 ---
 
-## 8. Redaction
+## 8. Login Credentials
+
+`--auth-header` supplies the headers of a session that is already logged in. The scanner
+never submits login forms and never stores credentials.
+
+| Rule | Behaviour |
+|------|-----------|
+| Destination | Sent only to URLs in scope. For an `https` target, never sent over plain HTTP |
+| Cookies set by the site | Ignored during a scan with a login. The supplied headers are sent unchanged |
+| Reserved headers | `Host`, `User-Agent`, `Accept-Encoding`, and headers that frame a request cannot be set |
+| Repeated by the target | Values of 8 or more characters are removed from responses before anything else sees them, including URL-encoded, HTML-escaped, and Base64 forms |
+| Error messages | Never contain the value |
+| Links that could change data | Not followed: links with words such as `logout`, or with `delete`, `remove`, or `cancel` at the start or end of a path segment or query parameter |
+| Rejected login | The scan has the status `login_failed` and never exits with 0 |
+
+Recognising links by name is a heuristic. A `GET` link that changes data under an innocent
+name will be followed, so use a test account with few permissions.
+
+A session whose cookie changes with every request may end during the scan. The scan then
+reports that the target asked for a login.
+
+---
+
+## 9. Redaction
 
 Redaction is one-way and happens when a finding is created, so secrets are never held
 in a `ScanResult` or written to a report.
@@ -134,7 +160,7 @@ recognise every secret, so treat reports as confidential.
 
 ---
 
-## 9. Report Safety
+## 10. Report Safety
 
 - All values in the HTML report are escaped with `html.escape(quote=True)`, and only
   `http` and `https` references become links.
@@ -145,7 +171,7 @@ recognise every secret, so treat reports as confidential.
 
 ---
 
-## 10. Scan Profiles
+## 11. Scan Profiles
 
 - **Passive (default)**: sends only `GET` requests to URLs that the site links to, plus
   one request to port 80 for HTTPS targets. It submits no forms and sends no payloads.
