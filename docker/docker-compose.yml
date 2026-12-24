@@ -9,6 +9,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Set SCAN_USER="$(id -u):$(id -g)" so that reports can be written to ../reports.
+    user: "${SCAN_USER:-10001:10001}"
     volumes:
       - ../reports:/app/reports
     command: ["--help"]

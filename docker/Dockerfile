@@ -6,16 +6,11 @@ FROM python:3.12-slim-bookworm AS builder
 
 WORKDIR /build
 
-# Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
-
 # Copy packaging configuration and source
 COPY pyproject.toml README.md LICENSE ./
 COPY src/ ./src/
 
-# Build wheels
+# Build the wheel
 RUN pip install --no-cache-dir --upgrade build && \
     python -m build --wheel --outdir /build/dist
 
