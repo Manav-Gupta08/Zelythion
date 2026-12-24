@@ -152,7 +152,7 @@ target is ever executed.
 | Requests of pages | Intercepted and sent by the scanner's HTTP client, so scope, address checks, redirects, rate, and budget apply |
 | Allowed requests | `GET` requests for scripts and data. Forms, beacons, frames, new windows, images, and downloads are blocked |
 | Login | Added by the HTTP client. Scripts cannot read the supplied headers or replace them |
-| Time | A page gets `timeout` seconds. If a script blocks it, the page is closed, or the browser is restarted |
+| Time | A page gets `timeout` seconds, not counting the time that requests wait for the rate limit. If a script blocks it, the page is closed, or the browser is restarted |
 | Requests per page | At most 100 |
 | Isolation | Each page gets a new browser profile, which is deleted afterwards. The browser's sandbox is always on |
 

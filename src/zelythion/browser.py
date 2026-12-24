@@ -29,7 +29,7 @@ import logging
 import socket
 import threading
 import time
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -94,6 +94,9 @@ _MAX_CACHED_SCRIPT_BYTES = 50 * 1024 * 1024
 # Extra seconds for reading a page once its loading time is up, and for closing it.
 _GRACE_SECONDS = 5.0
 
+# Opening an empty page is quick, but not on a busy computer right after the browser started.
+_OPEN_SECONDS = 30.0
+
 # The first start after an installation or a reboot can take more than 30 seconds.
 _LAUNCH_SECONDS = 60.0
 # Limits the startup as a whole. Leaves every browser enough time to fail.
@@ -119,6 +122,7 @@ class _PageVisit:
     navigations: list[str] = field(default_factory=list)
     pending: int = 0
     closed: bool = False
+    unfinished: bool = False
     last_activity: float = field(default_factory=time.monotonic)
 
 
@@ -138,12 +142,21 @@ class BrowserRenderer:
     Args:
         config: Limits to enforce.
         client: Sends the requests that pages make.
+        should_stop: Asked while pages load. If it returns True, they are read as
+            they are.
     """
 
-    def __init__(self, config: ScanConfig, client: BoundedHttpClient) -> None:
+    def __init__(
+        self,
+        config: ScanConfig,
+        client: BoundedHttpClient,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> None:
         self._config = config
         self._client = client
+        self._should_stop = should_stop or (lambda: False)
         self._blocked: set[tuple[str, str]] = set()
+        self._unfinished: set[str] = set()
         self._scripts: dict[str, asyncio.Task[HttpResponse | None]] = {}
         self._script_bytes = 0
 
@@ -189,6 +202,11 @@ class BrowserRenderer:
     def blocked_requests(self) -> int:
         """Number of distinct requests that pages wanted to make but were not sent."""
         return len(self._blocked)
+
+    @property
+    def unfinished_pages(self) -> int:
+        """Number of pages that were still loading when their time was up."""
+        return len(self._unfinished)
 
     def render(self, responses: Sequence[HttpResponse]) -> dict[str, RenderError]:
         """
@@ -270,8 +288,7 @@ class BrowserRenderer:
     async def _try_render(self, response: HttpResponse) -> RenderError | None:
         name = display_url(response.url)
         try:
-            async with asyncio.timeout(self._config.timeout + 4 * _GRACE_SECONDS):
-                await self._render(response)
+            await self._render(response)
         except TimeoutError:
             return RenderError(f"Rendering {name} took too long.")
         except Exception as exc:
@@ -280,11 +297,11 @@ class BrowserRenderer:
 
     async def _render(self, response: HttpResponse) -> None:
         browser = await self._usable_browser()
-        context = await browser.new_context(service_workers="block", accept_downloads=False)
+        async with asyncio.timeout(_OPEN_SECONDS):
+            context = await browser.new_context(service_workers="block", accept_downloads=False)
         visit = _PageVisit(response)
         try:
-            async with asyncio.timeout(self._config.timeout + _GRACE_SECONDS):
-                await self._visit(context, visit)
+            await self._visit(context, visit)
         finally:
             visit.closed = True
             await self._close_context(browser, context)
@@ -308,8 +325,6 @@ class BrowserRenderer:
                 await asyncio.wait_for(browser.close(), _GRACE_SECONDS)
 
     async def _visit(self, context: BrowserContext, visit: _PageVisit) -> None:
-        page = await context.new_page()
-
         async def handle(route: Route) -> None:
             visit.pending += 1
             try:
@@ -321,39 +336,57 @@ class BrowserRenderer:
                 visit.pending -= 1
                 visit.last_activity = time.monotonic()
 
-        await context.route("**/*", handle)
+        async with asyncio.timeout(_OPEN_SECONDS):
+            page = await context.new_page()
+            await context.route("**/*", handle)
         await self._load(page, visit)
 
-        rendered = parse_html(await page.content())
-        links = await page.locator(_LINK_SELECTOR).evaluate_all(_READ_LINKS, _MAX_LINKS_PER_PAGE)
+        async with asyncio.timeout(_GRACE_SECONDS):
+            html = await page.content()
+            links = await page.locator(_LINK_SELECTOR).evaluate_all(
+                _READ_LINKS, _MAX_LINKS_PER_PAGE
+            )
         if not page.url.startswith(("http://", "https://")):
             raise RenderError(f"a script replaced the page with {page.url[:100]}")
 
+        rendered = parse_html(html)
         # The browser has resolved these URLs. Where the page tried to go counts too.
         candidates = [*links, *visit.navigations, page.url]
         rendered.links = [
             url for url in candidates if isinstance(url, str) and len(url) <= MAX_URL_LENGTH
         ]
         visit.response.add_rendered(rendered, url=(visit.navigations or [page.url])[-1])
+        if visit.unfinished:
+            self._unfinished.add(visit.response.url)
 
     async def _load(self, page: Page, visit: _PageVisit) -> None:
         """
         Load a page and wait until it stops requesting data, or its time is up.
 
+        The rate limit makes requests wait for their turn, also for those of other
+        pages. A page gets extra time for that, or busy pages would never finish.
+
         Playwright's own load states are not used, because they never arrive on a page
         that tries to navigate elsewhere.
         """
         url = visit.response.url
+        deadline = self._loop.time() + self._config.timeout
+        requests_before = self._client.request_count
         try:
-            async with asyncio.timeout(self._config.timeout):
+            async with asyncio.timeout_at(deadline) as limit:
                 await page.goto(url, wait_until="commit", timeout=0)
                 while visit.pending or time.monotonic() - visit.last_activity < _QUIET_SECONDS:
+                    if self._should_stop():
+                        raise TimeoutError
+                    requests = self._client.request_count - requests_before
+                    limit.reschedule(deadline + requests / self._config.requests_per_second)
                     await asyncio.sleep(_POLL_SECONDS)
                     asked = time.monotonic()
                     await page.evaluate("0")  # Answered once running scripts are done.
                     if time.monotonic() - asked > _POLL_SECONDS:
                         visit.last_activity = time.monotonic()
         except TimeoutError:
+            visit.unfinished = True
             logger.debug("Page was still loading after its time limit: %s", display_url(url))
         except Exception as exc:
             # Raised when a script navigates away early. What was built so far counts.

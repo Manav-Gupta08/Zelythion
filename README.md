@@ -203,6 +203,8 @@ links and resources that its scripts add are scanned too.
   page.
 - `--auth-header` works as usual, but logins that a site keeps in the browser's local storage are
   not supported.
+- A page that is still loading after `--timeout` seconds is scanned as it is, and the report says
+  so. Time spent waiting for the rate limit does not count.
 
 **Ubuntu 23.10 and later** block the sandbox of browsers that were not installed as a system
 package. Install Google Chrome, or allow it for all programs until the next restart with

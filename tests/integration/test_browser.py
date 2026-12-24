@@ -13,7 +13,9 @@ import json
 import os
 import socket
 import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -151,6 +153,22 @@ class TestSinglePageApplications:
             404, headers={"content-type": "text/html"}, text=str(site.pages["/orders"])
         )
         assert _scan(site).stats.pages_discovered == 4
+
+    def test_rate_limit_does_not_cut_pages_off(self) -> None:
+        """The pages need 30 requests, which take three times as long as the time limit."""
+        code = """
+        (async () => {
+          for (let i = 0; i < 10; i++) await fetch(`/api${location.pathname}/${i}`);
+          document.getElementById("root").innerHTML = `<a href="/found${location.pathname}">x</a>`;
+        })();
+        """
+        names = ["/a", "/b", "/c"]
+        site = _Site({"/": "".join(f'<a href="{name}">x</a>' for name in names)})
+        site.pages.update({name: _script(code) for name in names})
+        site.pages.update({f"/found{name}": "x" for name in names})
+        result = _scan(site, timeout=1, requests_per_second=10.0, max_concurrency=3)
+        assert result.stats.pages_discovered == 7
+        assert not any("still loading" in text for text in result.coverage_limitations)
 
     def test_slow_scripts_are_waited_for(self) -> None:
         """A busy page makes no requests either, but it is not finished."""
@@ -312,11 +330,32 @@ class TestHostilePages:
         assert len(result.errors) == 1
         assert "/loop" in result.errors[0]
 
+    def test_endless_loop_does_not_affect_pages_beside_it(self) -> None:
+        good = _script('document.getElementById("root").innerHTML = "<a href=/found>x</a>";')
+        site = _Site(
+            {
+                "/": '<a href="/loop">a</a><a href="/good">b</a>',
+                "/loop": _script("while (true) {}"),
+                "/good": good,
+                "/found": "x",
+            }
+        )
+        result = _scan(site, timeout=2, max_concurrency=2)
+        assert result.stats.pages_discovered == 4
+        assert len(result.errors) == 1
+
     def test_queued_requests_are_dropped_when_time_is_up(self) -> None:
+        class Slow(_Site):
+            def __call__(self, request: httpx.Request) -> httpx.Response:
+                if request.url.path.startswith("/api"):
+                    time.sleep(0.3)
+                return super().__call__(request)
+
         code = "for (let i = 0; i < 60; i++) fetch(`/api/${i}`);"
-        site = _Site({"/": '<a href="/next">x</a>' + _script(code), "/next": "x"})
-        result = _scan(site, timeout=1, requests_per_second=10.0, max_concurrency=1)
+        site = Slow({"/": '<a href="/next">x</a>' + _script(code), "/next": "x"})
+        result = _scan(site, timeout=1, max_concurrency=1)
         assert result.stats.pages_discovered == 2
+        assert any("1 page(s) were still loading" in t for t in result.coverage_limitations)
         later = site.paths[site.paths.index("/next") + 1 :]
         assert len(later) <= 1  # One may have been on its way.
 
@@ -329,6 +368,14 @@ class TestHostilePages:
         result = _scan(site, timeout=1)
         assert result.stats.pages_discovered == 2
         assert result.errors == []
+        assert any("1 page(s) were still loading" in t for t in result.coverage_limitations)
+
+    def test_scan_deadline_applies_to_loading_pages(self) -> None:
+        site = _Site({"/": _script('setInterval(() => fetch("/api/poll"), 100);')})
+        started = time.monotonic()
+        result = _scan(site, timeout=60, max_scan_duration=10.0)
+        assert result.status == ScanStatus.timed_out
+        assert time.monotonic() - started < 20
 
     @pytest.mark.parametrize("code", ['location = "about:blank";', "history.back();"])
     def test_page_that_removes_itself_is_reported(self, code: str) -> None:
@@ -409,6 +456,19 @@ class TestRenderer:
             response = client.get(TARGET)
             assert renderer.render([response]) == {}
         assert f"{TARGET}x" in response.page.links
+
+    def test_browser_that_is_slow_to_open_pages(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from playwright.async_api import Browser, BrowserContext
+
+        new_context = Browser.new_context
+
+        async def slow(self: Browser, **options: Any) -> BrowserContext:
+            await asyncio.sleep(3)
+            return await new_context(self, **options)
+
+        monkeypatch.setattr(browser, "_GRACE_SECONDS", 2.0)
+        monkeypatch.setattr(Browser, "new_context", slow)
+        assert _scan(_Site({"/": "x"})).errors == []
 
     def test_page_that_cannot_be_closed_restarts_the_browser(
         self, monkeypatch: pytest.MonkeyPatch

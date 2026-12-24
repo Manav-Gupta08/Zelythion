@@ -149,8 +149,8 @@ extremely slowly, or generates endless links, to exhaust the scanner's memory or
 
 **Residual risk:** The timeout for response headers applies to each read, so a server that
 sends headers one byte at a time can hold a connection for longer. The scan deadline is
-checked between batches of requests, so a scan can overrun it by the time that the
-requests in flight take to finish.
+checked between batches of requests and while rendered pages load, so a scan can overrun it by
+the time that the requests in flight take to finish.
 
 ---
 

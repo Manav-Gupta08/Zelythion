@@ -103,7 +103,7 @@ class ScanOrchestrator:
         started = time.monotonic()
         summary = CrawlSummary()
         request_count = 0
-        blocked_requests = 0
+        renderer: BrowserRenderer | None = None
         authenticated = bool(self._config.auth_headers)
 
         def out_of_time() -> bool:
@@ -126,7 +126,7 @@ class ScanOrchestrator:
         else:
             with BoundedHttpClient(self._config, scope, self._transport) as client:
                 try:
-                    with self._open_renderer(client) as renderer:
+                    with self._open_renderer(client, out_of_time) as renderer:
                         crawler = PassiveCrawler(
                             config=self._config,
                             scope=scope,
@@ -138,7 +138,6 @@ class ScanOrchestrator:
                         pages = crawler.crawl(start_url=target)
                         summary = pages.summary
                         self._scan_pages(pages, client, renderer, target, out_of_time)
-                        blocked_requests = renderer.blocked_requests if renderer else 0
                 except RenderError as exc:
                     self._errors.append(str(exc))
                 except KeyboardInterrupt:
@@ -158,7 +157,7 @@ class ScanOrchestrator:
             login_failed=self._login_failed,
             findings=self._findings.results(),
             errors=self._errors,
-            coverage_limitations=self._limitations(summary, blocked_requests),
+            coverage_limitations=self._limitations(summary, renderer),
             stats=ScanStats(
                 total_requests=request_count,
                 pages_discovered=summary.pages_crawled,
@@ -174,10 +173,10 @@ class ScanOrchestrator:
     # ------------------------------------------------------------------
 
     def _open_renderer(
-        self, client: BoundedHttpClient
+        self, client: BoundedHttpClient, should_stop: Callable[[], bool]
     ) -> contextlib.AbstractContextManager[BrowserRenderer | None]:
         if self._config.render:
-            return BrowserRenderer(self._config, client)
+            return BrowserRenderer(self._config, client, should_stop)
         return contextlib.nullcontext()
 
     def _scan_pages(
@@ -261,17 +260,23 @@ class ScanOrchestrator:
             return
         self._run_checks(response, checks)
 
-    def _limitations(self, summary: CrawlSummary, blocked_requests: int) -> list[str]:
+    def _limitations(self, summary: CrawlSummary, renderer: BrowserRenderer | None) -> list[str]:
         authenticated = bool(self._config.auth_headers)
         limitations = [
             _RENDERED_LIMITATION if self._config.render else _STATIC_LIMITATION,
             _LOGIN_LIMITATION if authenticated else _ANONYMOUS_LIMITATION,
             *_LIMITATIONS,
         ]
-        if blocked_requests:
+        if renderer and renderer.unfinished_pages:
             limitations.append(
-                f"{blocked_requests} request(s) made by scripts were blocked or failed, so pages "
-                "that depend on them may be incomplete. Only GET requests to the target are sent."
+                f"{renderer.unfinished_pages} page(s) were still loading when their time was up, "
+                "so content that scripts add may be missing. A higher timeout gives them more time."
+            )
+        if renderer and renderer.blocked_requests:
+            limitations.append(
+                f"{renderer.blocked_requests} request(s) made by scripts were blocked or failed, "
+                "so pages that depend on them may be incomplete. Only GET requests to the target "
+                "are sent."
             )
         if summary.urls_excluded:
             reason = "are excluded by the configuration"
