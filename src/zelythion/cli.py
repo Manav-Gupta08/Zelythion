@@ -1,34 +1,45 @@
 """
-Zelythion CLI — entry point using Typer.
+Zelythion CLI: entry point using Typer.
 
 Commands:
     zelythion scan <URL>       Run a security scan against an authorized target.
     zelythion checks list      List all available security checks.
     zelythion --version        Print scanner version.
+
+Reports go to stdout, and everything else (prompts, progress, warnings) goes to
+stderr, so that `zelythion scan <URL> --format json | jq` works.
 """
 
 from __future__ import annotations
 
+import io
+import logging
 import sys
-from typing import Annotated
+from enum import IntEnum
+from pathlib import Path
+from typing import Annotated, NoReturn
 
 import typer
+from pydantic import ValidationError
 from rich.console import Console
+from rich.logging import RichHandler
+from rich.markup import escape
 from rich.panel import Panel
+from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 from rich.text import Text
 
 from zelythion import AUTHORIZATION_NOTICE, __version__
-from zelythion.checks.cookies import ALL_COOKIE_CHECKS
-from zelythion.checks.disclosure import ALL_DISCLOSURE_CHECKS
-from zelythion.checks.headers import ALL_HEADER_CHECKS
-from zelythion.checks.tls import ALL_TLS_CHECKS
+from zelythion.checks import ALL_CHECKS
 from zelythion.config import OutputFormat, ScanConfig, ScanProfile
+from zelythion.models import ScanResult, ScanStatus, Severity
+from zelythion.orchestrator import ScanOrchestrator
+from zelythion.reporting import generate_html_report, generate_json_report
 from zelythion.scope import ScopeError, ScopeValidator
 
 app = typer.Typer(
     name="zelythion",
-    help="Zelythion — An evidence-driven web application security scanner.",
+    help="Zelythion: an evidence-driven web application security scanner.",
     add_completion=False,
     no_args_is_help=True,
 )
@@ -40,29 +51,45 @@ checks_app = typer.Typer(
 )
 app.add_typer(checks_app, name="checks")
 
-console = Console(stderr=False)
+console = Console()
 err_console = Console(stderr=True)
 
-# Severity colours for Rich output.
-_SEVERITY_COLOUR = {
-    "critical": "bold red",
-    "high": "red",
-    "medium": "yellow",
-    "low": "cyan",
-    "info": "dim",
+_SEVERITY_COLOUR: dict[Severity, str] = {
+    Severity.critical: "bold red",
+    Severity.high: "red",
+    Severity.medium: "yellow",
+    Severity.low: "cyan",
+    Severity.info: "dim",
 }
 
-_ALL_CHECKS_COUNT = (
-    len(ALL_HEADER_CHECKS)
-    + len(ALL_COOKIE_CHECKS)
-    + len(ALL_TLS_CHECKS)
-    + len(ALL_DISCLOSURE_CHECKS)
+_FORMAT_BY_SUFFIX: dict[str, OutputFormat] = {
+    ".json": OutputFormat.json,
+    ".html": OutputFormat.html,
+    ".htm": OutputFormat.html,
+}
+
+# Checks on the roadmap: (ID, name, OWASP category, mode).
+_PLANNED_CHECKS: tuple[tuple[str, str, str, str], ...] = (
+    ("INJ-001", "Reflected XSS indicator", "A05:2025", "Active"),
+    ("INJ-002", "SQL error via probe", "A05:2025", "Active"),
+    ("AUTH-001", "Authentication bypass probe", "A07:2025", "Active"),
 )
 
 
-# ---------------------------------------------------------------------------
-# Version callback
-# ---------------------------------------------------------------------------
+class ExitCode(IntEnum):
+    """Process exit codes, for gating CI pipelines."""
+
+    ok = 0
+    """The scan completed without critical or high severity findings."""
+
+    high_findings = 1
+    critical_findings = 2
+
+    invalid_input = 10
+    """The target or configuration was rejected, or authorization not confirmed."""
+
+    scan_incomplete = 11
+    """The scan failed or stopped early, or its report could not be written."""
 
 
 def _version_callback(value: bool) -> None:
@@ -84,15 +111,23 @@ def scan(
     ],
     profile: Annotated[
         ScanProfile,
-        typer.Option("--profile", "-p", help="Scan profile: passive (default) or active."),
+        typer.Option(
+            "--profile",
+            "-p",
+            help="Scan profile. No active checks exist yet, so both run the passive checks.",
+        ),
     ] = ScanProfile.passive,
     output_format: Annotated[
-        OutputFormat,
-        typer.Option("--format", "-f", help="Output format: text (default), json, or html."),
-    ] = OutputFormat.text,
+        OutputFormat | None,
+        typer.Option(
+            "--format",
+            "-f",
+            help="Report format. Defaults to the --output file extension, or text.",
+        ),
+    ] = None,
     output: Annotated[
-        str | None,
-        typer.Option("--output", "-o", help="Write report to this file path."),
+        Path | None,
+        typer.Option("--output", "-o", help="Write the report to this file."),
     ] = None,
     depth: Annotated[
         int,
@@ -106,9 +141,41 @@ def scan(
         int,
         typer.Option("--max-pages", help="Maximum pages to crawl.", min=1, max=500),
     ] = 50,
+    max_requests: Annotated[
+        int | None,
+        typer.Option(
+            "--max-requests",
+            help="Maximum HTTP requests, including redirects. [default: 200, or 2x --max-pages]",
+            min=1,
+            max=2000,
+            show_default=False,
+        ),
+    ] = None,
+    max_duration: Annotated[
+        float,
+        typer.Option("--max-duration", help="Maximum scan time in seconds.", min=10.0, max=3600.0),
+    ] = 300.0,
+    rate: Annotated[
+        float,
+        typer.Option("--rate", help="Maximum requests per second.", min=0.1, max=50.0),
+    ] = 5.0,
+    lab_mode: Annotated[
+        bool,
+        typer.Option(
+            "--lab-mode",
+            help="Allow loopback and private network targets, for local test environments.",
+        ),
+    ] = False,
+    insecure: Annotated[
+        bool,
+        typer.Option(
+            "--insecure",
+            help="Skip TLS certificate verification. Requires --lab-mode.",
+        ),
+    ] = False,
     verbose: Annotated[
         bool,
-        typer.Option("--verbose", "-v", help="Enable verbose output."),
+        typer.Option("--verbose", "-v", help="Show scan settings and progress details."),
     ] = False,
     yes: Annotated[
         bool,
@@ -116,199 +183,209 @@ def scan(
     ] = False,
 ) -> None:
     """Run a security scan against an authorized target URL."""
+    _configure_logging(verbose)
 
-    # --- Authorization gate ---
-    if not yes:
-        console.print(
-            Panel(
-                Text(AUTHORIZATION_NOTICE, style="yellow"),
-                title="[bold red]⚠ Authorization Required[/bold red]",
-                border_style="red",
-            )
-        )
-        confirmed = typer.confirm("Do you confirm you are authorized to scan this target?")
-        if not confirmed:
-            err_console.print("[red]Scan cancelled — authorization not confirmed.[/red]")
-            raise typer.Exit(code=1)
+    # Everything that can be rejected is checked before the scan starts, so that
+    # a typo in --output does not cost the user a finished scan.
+    if output_format is None:
+        suffix = output.suffix.lower() if output else ""
+        output_format = _FORMAT_BY_SUFFIX.get(suffix, OutputFormat.text)
+    if output and (output.is_dir() or not output.parent.is_dir()):
+        _fail(f"Cannot write a report to {output}: not a file in an existing directory.")
 
-    # --- Target scope pre-validation ---
     try:
-        validator = ScopeValidator()
-        normalized = validator.validate_target_url(target)
-    except ScopeError as exc:
-        err_console.print(f"[red][SCOPE ERROR][/red] {exc}")
-        raise typer.Exit(code=2) from None
-
-    # --- Build config ---
-    config = ScanConfig(
-        target=normalized,
-        profile=profile,
-        output_format=output_format,
-        output_file=output,
-        max_depth=depth,
-        timeout=timeout,
-        max_pages=max_pages,
-        verbose=verbose,
-    )
-
-    if verbose:
-        console.print(f"[dim]Target   :[/dim] {config.target}")
-        console.print(f"[dim]Profile  :[/dim] {config.profile.value}")
-        console.print(f"[dim]Format   :[/dim] {config.output_format.value}")
-        console.print(f"[dim]Checks   :[/dim] {_ALL_CHECKS_COUNT} enabled")
-        console.print(f"[dim]Timeout  :[/dim] {config.timeout}s")
-        console.print(f"[dim]Max pages:[/dim] {config.max_pages}")
-        console.print(f"[dim]Max depth:[/dim] {config.max_depth}")
-
-    if profile == ScanProfile.active:
-        console.print(
-            Panel(
-                "[bold yellow]Active scanning is enabled.[/bold yellow]\n"
-                "This will send additional test requests to the target.\n"
-                "Ensure you have explicit authorization for active testing.",
-                title="[bold orange1]Active Scan Mode[/bold orange1]",
-                border_style="orange1",
-            )
+        config = ScanConfig(
+            target=ScopeValidator(lab_mode=lab_mode).validate_target_url(target),
+            profile=profile,
+            output_format=output_format,
+            output_file=str(output) if output else None,
+            max_depth=depth,
+            timeout=timeout,
+            max_pages=max_pages,
+            max_requests=max_requests or max(200, 2 * max_pages),
+            max_scan_duration=max_duration,
+            requests_per_second=rate,
+            lab_mode=lab_mode,
+            verify_tls=not insecure,
+            verbose=verbose,
         )
+    except ScopeError as exc:
+        _fail(f"Target rejected: {exc}")
+    except ValidationError as exc:
+        _fail("; ".join(error["msg"] for error in exc.errors()))
 
-    console.print(f"\n[bold green]Starting scan:[/bold green] {config.target}")
-    console.print(f"[dim]Profile: {profile.value}  |  Checks: {_ALL_CHECKS_COUNT}[/dim]\n")
+    if not yes:
+        _confirm_authorization()
 
-    # --- Run scan ---
-    from rich.progress import Progress, SpinnerColumn, TextColumn
-
-    from zelythion.orchestrator import ScanOrchestrator
-    from zelythion.reporting.html_report import generate_html_report, generate_html_report_to_file
-    from zelythion.reporting.json_report import generate_json_report, generate_json_report_to_file
+    err_console.print(f"[bold green]Starting scan:[/bold green] {escape(config.target)}")
+    if verbose:
+        _print_settings(config)
+    if profile == ScanProfile.active:
+        err_console.print(
+            "[yellow]No active checks are implemented yet. Running the passive checks.[/yellow]"
+        )
+    if lab_mode:
+        err_console.print("[yellow]Lab mode: private network targets are allowed.[/yellow]")
 
     with Progress(
         SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        console=console,
+        TextColumn("{task.description}"),
+        console=err_console,
         transient=True,
     ) as progress:
-        progress.add_task("Scanning…", total=None)
-        orchestrator = ScanOrchestrator(config)
-        result = orchestrator.run()
+        progress.add_task("Scanning… (Ctrl+C to stop and keep partial results)", total=None)
+        result = ScanOrchestrator(config).run()
 
-    # --- Output ---
-    if output_format == OutputFormat.json:
-        report_str = generate_json_report(result)
-        if output:
-            generate_json_report_to_file(result, output)
-            console.print(f"[green]JSON report written to:[/green] {output}")
-        else:
-            console.print(report_str)
-
-    elif output_format == OutputFormat.html:
-        report_str = generate_html_report(result)
-        if output:
-            generate_html_report_to_file(result, output)
-            console.print(f"[green]HTML report written to:[/green] {output}")
-        else:
-            # HTML to stdout is usually unwieldy; suggest a file.
-            err_console.print(
-                "[yellow]HTML report output to stdout. "
-                "Use --output <file.html> for a file.[/yellow]"
-            )
-            sys.stdout.write(report_str)
-
-    else:
-        # Text output — rich summary table
-        _print_text_summary(result)
-        if output:
-            # Write JSON even when text is the display format, if a file is requested.
-            generate_json_report_to_file(result, output)
-            console.print(f"\n[green]JSON report written to:[/green] {output}")
-
-    # Exit code reflects highest severity found.
-    exit_code = _exit_code(result)
-    raise typer.Exit(code=exit_code)
+    _write_report(result, output_format, output)
+    raise typer.Exit(code=_exit_code(result))
 
 
-def _print_text_summary(result: object) -> None:
-    """Print a Rich-formatted scan summary to the console."""
-    from zelythion.models import ScanResult
+def _fail(message: str) -> NoReturn:
+    """Print an error and exit before any scanning has happened."""
+    err_console.print(f"[red]Error:[/red] {escape(message)}", soft_wrap=True)
+    raise typer.Exit(code=ExitCode.invalid_input)
 
-    assert isinstance(result, ScanResult)
 
-    counts = result.summary_counts()
-    duration = result.stats.duration_seconds
+def _configure_logging(verbose: bool) -> None:
+    """
+    Show the scanner's own log messages in verbose mode only.
 
-    console.print(
-        f"[bold]Scan complete[/bold] in {duration:.1f}s — "
-        f"{result.stats.total_requests} request(s), "
-        f"{result.stats.pages_discovered} page(s), "
-        f"{result.stats.checks_executed} check(s) run\n"
+    Problems worth knowing about are part of the report either way.
+    """
+    package_logger = logging.getLogger("zelythion")
+    package_logger.handlers = [RichHandler(console=err_console, show_path=False)]
+    package_logger.setLevel(logging.INFO if verbose else logging.CRITICAL)
+    package_logger.propagate = False
+
+
+def _confirm_authorization() -> None:
+    err_console.print(
+        Panel(
+            Text(AUTHORIZATION_NOTICE, style="yellow"),
+            title="[bold red]⚠ Authorization Required[/bold red]",
+            border_style="red",
+        )
     )
+    try:
+        confirmed = typer.confirm(
+            "Do you confirm you are authorized to scan this target?", err=True
+        )
+    except typer.Abort:
+        # No answer is available, typically because stdin is not a terminal.
+        err_console.print()
+        confirmed = False
+    if not confirmed:
+        _fail("Scan cancelled: authorization not confirmed. Use --yes in scripts.")
 
-    if result.timed_out:
-        console.print("[yellow]⚠ Scan timed out — results may be incomplete.[/yellow]\n")
 
-    if result.errors:
-        for err in result.errors:
-            console.print(f"[yellow]⚠ {err}[/yellow]")
-        console.print()
+def _print_settings(config: ScanConfig) -> None:
+    settings = {
+        "Profile": config.profile.value,
+        "Checks": len(ALL_CHECKS),
+        "Timeout": f"{config.timeout:g}s",
+        "Max pages": config.max_pages,
+        "Max depth": config.max_depth,
+        "Max requests": config.max_requests,
+        "Max duration": f"{config.max_scan_duration:g}s",
+        "Rate limit": f"{config.requests_per_second:g} requests/s",
+        "Verify TLS": "yes" if config.verify_tls else "no",
+    }
+    for label, value in settings.items():
+        err_console.print(f"[dim]{label:<12}: {value}[/dim]")
 
-    if not result.findings:
-        console.print("[green]✓ No findings detected.[/green]")
-        console.print("[dim]Note: absence of findings is not proof of security.[/dim]")
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+
+def _write_report(result: ScanResult, output_format: OutputFormat, output: Path | None) -> None:
+    """Write the report to a file or stdout. With a file, also print a summary."""
+    if output is None:
+        if output_format == OutputFormat.text:
+            _print_summary(result, console)
+        else:
+            # Not through Rich, which would wrap lines and interpret markup. As bytes,
+            # because reports are UTF-8 whatever the encoding of the terminal.
+            typer.echo(_render(result, output_format).encode("utf-8"))
         return
 
-    # Findings table
-    table = Table(show_header=True, header_style="bold", box=None, padding=(0, 2))
-    table.add_column("Severity", width=10)
-    table.add_column("ID", width=9)
-    table.add_column("Title", width=52)
-    table.add_column("URL")
+    try:
+        if output_format == OutputFormat.text:
+            with output.open("w", encoding="utf-8") as file:
+                _print_summary(result, Console(file=file))
+        else:
+            output.write_text(_render(result, output_format), encoding="utf-8")
+    except OSError as exc:
+        _print_summary(result, console)
+        err_console.print(f"[red]Error:[/red] Could not write the report: {escape(str(exc))}")
+        raise typer.Exit(code=ExitCode.scan_incomplete) from None
 
-    from zelythion.models import Severity as Sev
-
-    order = [Sev.critical, Sev.high, Sev.medium, Sev.low, Sev.info]
-    grouped = result.findings_by_severity()
-
-    for sev in order:
-        for f in grouped.get(sev.value, []):
-            colour = _SEVERITY_COLOUR.get(sev.value, "white")
-            table.add_row(
-                f"[{colour}]{sev.value.upper()}[/{colour}]",
-                f.check_id,
-                f.title[:52],
-                f.affected_url,
-            )
-
-    console.print(table)
-    console.print()
-
-    # Summary line
-    parts = []
-    for sev in order:
-        n = counts.get(sev.value, 0)
-        if n:
-            colour = _SEVERITY_COLOUR.get(sev.value, "white")
-            parts.append(f"[{colour}]{n} {sev.value}[/{colour}]")
-    console.print("Findings: " + "  ".join(parts))
-    console.print("\n[dim]Note: absence of a finding does not mean the control is safe.[/dim]")
+    _print_summary(result, console)
+    err_console.print(f"[green]Report written to:[/green] {escape(str(output))}")
 
 
-def _exit_code(result: object) -> int:
-    """Return a shell exit code based on the highest finding severity."""
-    from zelythion.models import ScanResult
-    from zelythion.models import Severity as Sev
+def _render(result: ScanResult, output_format: OutputFormat) -> str:
+    if output_format == OutputFormat.html:
+        return generate_html_report(result)
+    return generate_json_report(result)
 
-    assert isinstance(result, ScanResult)
+
+def _print_summary(result: ScanResult, out: Console) -> None:
+    """Print a human-readable scan summary."""
+    stats = result.stats
+    out.print(
+        f"[bold]Scan {result.status.value.replace('_', ' ')}[/bold] "
+        f"after {stats.duration_seconds:.1f}s: "
+        f"{stats.total_requests} request(s), {stats.pages_discovered} page(s), "
+        f"{stats.checks_executed} check(s) run\n"
+    )
+
+    for error in result.errors:
+        out.print(f"[yellow]⚠ {escape(error)}[/yellow]", soft_wrap=True)
+    if result.errors:
+        out.print()
+
+    if result.status == ScanStatus.failed:
+        out.print("[red]No page could be retrieved, so nothing was assessed.[/red]")
+        return
+    if result.status != ScanStatus.complete:
+        out.print("[yellow]⚠ The scan stopped early, so results are incomplete.[/yellow]\n")
+
+    if not result.findings:
+        out.print("[green]✓ No findings detected.[/green]")
+        out.print("[dim]Note: absence of findings is not proof of security.[/dim]")
+        return
+
+    for finding in result.sorted_findings():
+        colour = _SEVERITY_COLOUR[finding.severity]
+        out.print(
+            f"[{colour}]{finding.severity.value.upper():<8}[/]  "
+            f"[bold]{finding.check_id:<7}[/bold]  {escape(finding.title)}",
+            soft_wrap=True,
+        )
+        more = f" (+{len(finding.additional_urls)} more)" if finding.additional_urls else ""
+        out.print(f"{'':19}[dim]{escape(finding.affected_url)}{more}[/dim]", soft_wrap=True)
+
+    counts = "  ".join(
+        f"[{_SEVERITY_COLOUR[Severity(severity)]}]{count} {severity}[/]"
+        for severity, count in result.summary_counts().items()
+        if count
+    )
+    out.print(f"\nFindings: {counts}")
+    out.print("[dim]Use --format json or --format html for evidence and remediation.[/dim]")
+
+
+def _exit_code(result: ScanResult) -> ExitCode:
+    """Return the exit code for a result. Serious findings outrank an incomplete scan."""
     counts = result.summary_counts()
-    if counts.get(Sev.critical.value, 0):
-        return 5
-    if counts.get(Sev.high.value, 0):
-        return 4
-    if counts.get(Sev.medium.value, 0):
-        return 3
-    if counts.get(Sev.low.value, 0):
-        return 2
-    if counts.get(Sev.info.value, 0):
-        return 1
-    return 0
+    if counts[Severity.critical]:
+        return ExitCode.critical_findings
+    if counts[Severity.high]:
+        return ExitCode.high_findings
+    if result.status != ScanStatus.complete:
+        return ExitCode.scan_incomplete
+    return ExitCode.ok
 
 
 # ---------------------------------------------------------------------------
@@ -319,96 +396,18 @@ def _exit_code(result: object) -> int:
 @checks_app.command("list")
 def checks_list() -> None:
     """List all available security checks."""
-    table = Table(title="Available Security Checks", show_header=True, header_style="bold cyan")
-    table.add_column("ID", style="dim", width=10)
-    table.add_column("Name", width=45)
-    table.add_column("OWASP", width=10)
-    table.add_column("Mode", width=9)
-    table.add_column("Status", width=11)
+    table = Table(title="Available Security Checks", header_style="bold cyan")
+    for column in ("ID", "Name", "OWASP", "Mode", "Status"):
+        table.add_column(column)
 
-    active_checks = [
-        (
-            "HDR-001",
-            "Missing Content-Security-Policy",
-            "A02:2025",
-            "Passive",
-            "[green]Active[/green]",
-        ),
-        (
-            "HDR-002",
-            "Missing X-Content-Type-Options",
-            "A02:2025",
-            "Passive",
-            "[green]Active[/green]",
-        ),
-        ("HDR-003", "Missing X-Frame-Options", "A02:2025", "Passive", "[green]Active[/green]"),
-        ("HDR-004", "Missing HSTS", "A04:2025", "Passive", "[green]Active[/green]"),
-        ("HDR-005", "Missing Referrer-Policy", "A02:2025", "Passive", "[green]Active[/green]"),
-        ("HDR-006", "Missing Permissions-Policy", "A02:2025", "Passive", "[green]Active[/green]"),
-        ("HDR-007", "Server version disclosure", "A02:2025", "Passive", "[green]Active[/green]"),
-        # Cookie checks
-        ("CKI-001", "Cookie missing Secure flag", "A02:2025", "Passive", "[green]Active[/green]"),
-        ("CKI-002", "Cookie missing HttpOnly flag", "A02:2025", "Passive", "[green]Active[/green]"),
-        ("CKI-003", "Cookie missing/weak SameSite", "A02:2025", "Passive", "[green]Active[/green]"),
-        # TLS checks
-        (
-            "TLS-001",
-            "Target accessible over plain HTTP",
-            "A04:2025",
-            "Passive",
-            "[green]Active[/green]",
-        ),
-        (
-            "TLS-002",
-            "HTTP URL without HTTPS redirect",
-            "A04:2025",
-            "Passive",
-            "[green]Active[/green]",
-        ),
-        (
-            "TLS-003",
-            "Sensitive path served over HTTP",
-            "A04:2025",
-            "Passive",
-            "[green]Active[/green]",
-        ),
-        # Disclosure checks
-        ("DSC-001", "Directory listing exposed", "A02:2025", "Passive", "[green]Active[/green]"),
-        (
-            "DSC-002",
-            "Verbose error page disclosure",
-            "A02:2025",
-            "Passive",
-            "[green]Active[/green]",
-        ),
-        (
-            "DSC-003",
-            "Technology disclosure headers",
-            "A02:2025",
-            "Passive",
-            "[green]Active[/green]",
-        ),
-        ("DSC-004", "Mixed content on HTTPS page", "A04:2025", "Passive", "[green]Active[/green]"),
-        # Planned
-        ("INJ-001", "Reflected XSS indicator", "A05:2025", "Active", "[yellow]Planned[/yellow]"),
-        ("INJ-002", "SQL error via probe", "A05:2025", "Active", "[yellow]Planned[/yellow]"),
-        (
-            "AUTH-001",
-            "Authentication bypass probe",
-            "A07:2025",
-            "Active",
-            "[yellow]Planned[/yellow]",
-        ),
-    ]
-
-    for row in active_checks:
-        table.add_row(*row)
-
-    active_count = sum(1 for r in active_checks if "Active" in r[4])
-    planned_count = sum(1 for r in active_checks if "Planned" in r[4])
+    for check in ALL_CHECKS:
+        category = f"{check.owasp.category_id}:{check.owasp.edition}"
+        table.add_row(check.check_id, check.name, category, "Passive", "[green]Available[/green]")
+    for row in _PLANNED_CHECKS:
+        table.add_row(*row, "[yellow]Planned[/yellow]")
 
     console.print(table)
-    console.print(f"\n[dim]{active_count} active checks  |  {planned_count} planned checks[/dim]")
+    console.print(f"\n[dim]{len(ALL_CHECKS)} available  |  {len(_PLANNED_CHECKS)} planned[/dim]")
 
 
 # ---------------------------------------------------------------------------
@@ -416,14 +415,18 @@ def checks_list() -> None:
 # ---------------------------------------------------------------------------
 
 
-@app.callback(invoke_without_command=True)
+@app.callback()
 def main(
     version: Annotated[
         bool,
         typer.Option("--version", callback=_version_callback, is_eager=True, help="Show version."),
     ] = False,
 ) -> None:
-    """Zelythion — An extensible, evidence-driven web application security scanner."""
+    """Zelythion: an extensible, evidence-driven web application security scanner."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            # Findings can contain any character. Escape what the terminal cannot show.
+            stream.reconfigure(errors="backslashreplace")
 
 
 if __name__ == "__main__":
