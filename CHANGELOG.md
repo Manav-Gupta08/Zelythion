@@ -9,6 +9,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.4.0] — 2026-12-25
+
 ### Added
 
 - `FRM-001`: forms that send a password in the URL, or unencrypted from an HTTPS page.
@@ -194,6 +198,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Typer CLI entry point with `scan` and `checks list` subcommands.
 - Initial unit tests and documentation.
 
-[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.2.0

@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | Product | Zelythion Security Scanner |
-| Version | 0.3.x |
+| Version | 0.4.x |
 | Date | 2026-12 |
 | Status | Living document — updated as capabilities expand |
 
