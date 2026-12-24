@@ -12,6 +12,8 @@ Tests verify:
 
 from __future__ import annotations
 
+import pytest
+
 from zelythion.checks.disclosure import (
     DirectoryListingCheck,
     MixedContentCheck,
@@ -306,3 +308,66 @@ class TestMixedContentCheck:
         findings = self.check.run(resp)
         assert findings[0].owasp is not None
         assert findings[0].owasp.category_id == "A04"
+
+    def test_ordinary_http_links_are_not_mixed_content(self) -> None:
+        body = b'<html><a href="http://other.example/">A site without HTTPS</a></html>'
+        assert self.check.run(_make_response(body=body)) == []
+
+    def test_markup_quoted_in_text_is_not_mixed_content(self) -> None:
+        body = b"<pre>&lt;img src=&quot;http://a.example/x.png&quot;&gt;</pre>"
+        assert self.check.run(_make_response(body=body)) == []
+
+    def test_upgrade_insecure_requests_accepted(self) -> None:
+        resp = _make_response(
+            headers={"content-security-policy": "upgrade-insecure-requests"},
+            body=b'<img src="http://a.example/x.png">',
+        )
+        assert self.check.run(resp) == []
+
+    def test_all_resources_counted(self) -> None:
+        body = b"".join(b'<img src="http://a.example/%d.png">' % n for n in range(12))
+        findings = self.check.run(_make_response(body=body))
+        assert "Found 12" in findings[0].evidence.summary
+
+
+# ---------------------------------------------------------------------------
+# DSC-002: patterns for real framework output
+# ---------------------------------------------------------------------------
+
+
+class TestErrorPatterns:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "at com.acme.shop.CartService.total(CartService.java:88)",
+            "    at Layer.handle (/srv/app/node_modules/express/lib/router/layer.js:95:5)",
+            "<b>Warning</b>:  Undefined variable $x in <b>/var/www/i.php</b> on line <b>3</b>",
+            "<b>Fatal error</b>:  Uncaught TypeError: boom",
+            "Server Error in '/Shop' Application.",
+            "SQLSTATE[42S02]: Base table or view not found",
+            "ORA-00942: table or view does not exist",
+        ],
+    )
+    def test_detected(self, text: str) -> None:
+        response = _make_response(status=500, body=text.encode())
+        assert len(VerboseErrorDisclosureCheck().run(response)) == 1
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Learn SQL syntax in ten easy lessons",
+            "Warning: contents may be hot",
+            "Meet us at the office (building 4)",
+        ],
+    )
+    def test_ordinary_prose_ignored(self, text: str) -> None:
+        assert VerboseErrorDisclosureCheck().run(_make_response(body=text.encode())) == []
+
+    @pytest.mark.parametrize("content_type", ["text/plain", "application/json; charset=utf-8"])
+    def test_non_html_error_output_detected(self, content_type: str) -> None:
+        response = _make_response(
+            status=422,
+            headers={"content-type": content_type},
+            body=b"Traceback (most recent call last)",
+        )
+        assert len(VerboseErrorDisclosureCheck().run(response)) == 1

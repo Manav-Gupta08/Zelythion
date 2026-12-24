@@ -1,5 +1,5 @@
 """
-Information disclosure checks — OWASP A02:2025 Security Misconfiguration.
+Information disclosure and page content checks.
 
 Checks implemented:
   DSC-001  Directory listing indicator in response body
@@ -8,21 +8,20 @@ Checks implemented:
   DSC-004  Mixed-content indicator (HTTP resources on HTTPS page)
 
 Coverage notes:
-- All checks are PASSIVE — they inspect response headers and body text only.
+- All checks are passive. They inspect response headers and body text only.
 - DSC-001 uses heuristics to detect directory listing patterns. It may fire
   on custom-styled file browser pages that mimic standard server output.
-- DSC-002 looks for common stack trace and framework error patterns in HTML.
-  It will not detect error pages that have been styled to hide the trace.
+- DSC-002 looks for common stack trace and framework error patterns. It will
+  not detect error pages that have been styled to hide the trace.
 - DSC-003 is triggered by any non-empty X-Powered-By or related disclosure
-  header. Some headers reveal technology but no version — confidence is lower.
-- DSC-004 checks for http:// references in inline styles and HTML attributes
-  on HTTPS pages. It is a body heuristic and may miss lazily-loaded content.
+  header, even if it reveals a technology without a version.
+- DSC-004 looks at the tags that load or submit to a URL. Ordinary links to
+  http:// sites are not mixed content. Resources added by scripts or referenced
+  from CSS are missed.
 
 False-positive conditions:
 - DSC-001: Pages with 'Index of' in the title for legitimate reasons.
-- DSC-002: Developers may intentionally show errors on staging environments.
-- DSC-004: References to http:// in documentation or code samples within
-  the page body are not actual mixed-content issues.
+- DSC-002: Tutorials and documentation that quote error messages.
 
 References:
   https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/01-Information_Gathering/
@@ -32,101 +31,75 @@ References:
 
 from __future__ import annotations
 
-import logging
 import re
 
-from zelythion import __version__
-from zelythion.checks.base import BaseCheck
+from zelythion.checks.base import OWASP_A02, OWASP_A04, BaseCheck, is_html_page
 from zelythion.http_client import HttpResponse
-from zelythion.models import (
-    Confidence,
-    DetectionMethod,
-    Evidence,
-    Finding,
-    HttpEvidence,
-    OWASPMapping,
-    Severity,
-)
+from zelythion.models import Confidence, DetectionMethod, Finding, Severity
 
-logger = logging.getLogger(__name__)
-
-_OWASP_A02 = OWASPMapping(
-    edition="2025",
-    category_id="A02",
-    category_name="Security Misconfiguration",
-)
-
-_OWASP_A04 = OWASPMapping(
-    edition="2025",
-    category_id="A04",
-    category_name="Cryptographic Failures",
-)
+# Bodies are searched up to this many characters. Listings and error output
+# appear early, and the limit bounds the time spent on hostile pages.
+_SEARCH_WINDOW = 200_000
 
 # Patterns indicative of a web server directory listing.
-_DIR_LISTING_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"<title>Index of /", re.IGNORECASE),
-    re.compile(r"<h1>Index of /", re.IGNORECASE),
-    # Apache/Nginx standard listing patterns
+_DIR_LISTING_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"<(?:title|h1)>Index of /[^<]{0,200}", re.IGNORECASE),
     re.compile(r"<a href=\"\.\./\">\.\./</a>", re.IGNORECASE),
     re.compile(r"Parent Directory</a>", re.IGNORECASE),
-]
+)
 
-# Patterns in HTML body that suggest a verbose error/stack trace is exposed.
-_ERROR_DISCLOSURE_PATTERNS: list[re.Pattern[str]] = [
-    # Python tracebacks
+# Patterns that suggest a verbose error or stack trace is exposed. Repetition is
+# bounded throughout, so that matching time stays linear in the body size.
+_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Python
     re.compile(r"Traceback \(most recent call last\)", re.IGNORECASE),
-    # Java/Spring stack traces
-    re.compile(r"at (com|org|net|java|javax)\.[a-zA-Z.]+\(\w+\.java:\d+\)", re.IGNORECASE),
-    # PHP fatal errors
-    re.compile(r"Fatal error:", re.IGNORECASE),
-    re.compile(r"Warning: .+ on line \d+", re.IGNORECASE),
+    # Java
+    re.compile(r"\bat (?:[\w$]{1,100}\.){1,20}[\w$<>]{1,100}\(\w{1,100}\.java:\d+\)"),
+    # Node.js
+    re.compile(r"\bat [^\n()]{1,200} \([^\n()]{1,300}\.[cm]?js:\d+:\d+\)"),
+    # PHP
+    re.compile(
+        r"(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:"
+        r"[^\n]{1,400}? on line (?:<b>)?\d+",
+        re.IGNORECASE,
+    ),
+    re.compile(r"Fatal error(?:</b>)?:\s{1,10}Uncaught", re.IGNORECASE),
     # Django debug page
     re.compile(r"Django Version:", re.IGNORECASE),
     re.compile(r"Exception Type:", re.IGNORECASE),
-    # Rails error page
+    # Rails
     re.compile(r"Application Trace", re.IGNORECASE),
-    # ASP.NET yellow screen
-    re.compile(r"Server Error in '.*' Application", re.IGNORECASE),
+    # ASP.NET
+    re.compile(r"Server Error in '[^'\n]{0,200}' Application", re.IGNORECASE),
     re.compile(r"Stack Trace:", re.IGNORECASE),
-    # Generic SQL error exposure
-    re.compile(r"(SQL syntax|mysql_fetch|ORA-\d{5}|pg_query|SQLiteException)", re.IGNORECASE),
-]
+    # Database errors
+    re.compile(
+        r"You have an error in your SQL syntax|Unclosed quotation mark after the character string"
+        r"|\b(?:mysqli?|pg)_\w{1,40}\(\)|\bORA-\d{5}\b|\bSQLSTATE\[|SQLiteException",
+        re.IGNORECASE,
+    ),
+)
+
+_ERROR_CONTENT_TYPES = ("text/html", "text/plain", "application/json")
 
 # Response headers that disclose server-side technology.
-_DISCLOSURE_HEADERS: list[tuple[str, str]] = [
-    ("x-powered-by", "X-Powered-By"),
-    ("x-aspnet-version", "X-AspNet-Version"),
-    ("x-aspnetmvc-version", "X-AspNetMvc-Version"),
-    ("x-drupal-cache", "X-Drupal-Cache"),
-    ("x-generator", "X-Generator"),
-    ("x-wordpress-theme", "X-WordPress-Theme"),
-]
-
-# Pattern for http:// references in HTTPS page body (mixed-content indicator).
-# Only matches src/href/action attributes, not text content.
-_MIXED_CONTENT_PATTERN = re.compile(
-    r'(?:src|href|action|url)\s*=\s*["\']http://[^"\']+["\']',
-    re.IGNORECASE,
+_DISCLOSURE_HEADERS: tuple[str, ...] = (
+    "X-Powered-By",
+    "X-AspNet-Version",
+    "X-AspNetMvc-Version",
+    "X-Drupal-Cache",
+    "X-Generator",
+    "X-WordPress-Theme",
 )
 
 
-def _http_evidence(response: HttpResponse) -> HttpEvidence:
-    return HttpEvidence(
-        url=response.url,
-        method="GET",
-        status_code=response.status_code,
-        response_headers=dict(response.headers),
-        response_time_ms=response.elapsed_ms,
-    )
-
-
-def _is_html(response: HttpResponse) -> bool:
-    return "text/html" in response.content_type
-
-
-# ---------------------------------------------------------------------------
-# DSC-001 — Directory listing
-# ---------------------------------------------------------------------------
+def _first_match(patterns: tuple[re.Pattern[str], ...], text: str) -> str | None:
+    window = text[:_SEARCH_WINDOW]
+    for pattern in patterns:
+        match = pattern.search(window)
+        if match:
+            return match.group(0)[:200]
+    return None
 
 
 class DirectoryListingCheck(BaseCheck):
@@ -137,27 +110,19 @@ class DirectoryListingCheck(BaseCheck):
         "directory listing, which may expose filenames, configuration files, and backup "
         "files to unauthenticated visitors."
     )
+    owasp = OWASP_A02
+    detection_method = DetectionMethod.passive_body
 
     def run(self, response: HttpResponse) -> list[Finding]:
-        if response.status_code != 200:
+        if not is_html_page(response):
             return []
-        if not _is_html(response):
-            return []
-
-        body_text = response.text
-        matched = None
-        for pattern in _DIR_LISTING_PATTERNS:
-            m = pattern.search(body_text)
-            if m:
-                matched = m.group(0)[:200]
-                break
-
+        matched = _first_match(_DIR_LISTING_PATTERNS, response.text)
         if matched is None:
             return []
 
         return [
-            Finding(
-                check_id=self.check_id,
+            self._finding(
+                response,
                 title="Web server directory listing is enabled",
                 description=(
                     f"The response at '{response.url}' contains indicators of an active web "
@@ -168,17 +133,11 @@ class DirectoryListingCheck(BaseCheck):
                 ),
                 severity=Severity.medium,
                 confidence=Confidence.probable,
-                detection_method=DetectionMethod.passive_body,
-                affected_url=response.url,
-                affected_component="Directory listing",
-                owasp=_OWASP_A02,
+                component="Directory listing",
                 cwe_ids=[548, 200],
-                evidence=Evidence(
-                    summary="Response body contains directory listing indicators.",
-                    http=_http_evidence(response),
-                    observed_value=matched,
-                    expected_value="(no directory listing in response)",
-                ),
+                summary="Response body contains directory listing indicators.",
+                observed=matched,
+                expected="(no directory listing in response)",
                 remediation=(
                     "Disable directory listing on your web server:\n"
                     "  Apache: Add 'Options -Indexes' to the relevant Directory block.\n"
@@ -193,16 +152,10 @@ class DirectoryListingCheck(BaseCheck):
                 false_positive_notes=(
                     "This check matches common directory listing HTML patterns. Pages that "
                     "intentionally display 'Index of' in their title will produce a "
-                    "false positive. Confidence is PROBABLE — verify manually."
+                    "false positive. Confidence is PROBABLE; verify manually."
                 ),
-                scanner_version=__version__,
             )
         ]
-
-
-# ---------------------------------------------------------------------------
-# DSC-002 — Verbose error disclosure
-# ---------------------------------------------------------------------------
 
 
 class VerboseErrorDisclosureCheck(BaseCheck):
@@ -212,28 +165,22 @@ class VerboseErrorDisclosureCheck(BaseCheck):
         "Checks whether the response body contains stack traces, framework debug pages, "
         "or detailed error messages that disclose internal application structure to attackers."
     )
+    owasp = OWASP_A02
+    detection_method = DetectionMethod.passive_body
 
     def run(self, response: HttpResponse) -> list[Finding]:
-        # Error pages are usually 4xx/5xx; also check 200 (some apps return errors with 200).
-        if response.status_code not in (200, 400, 404, 500, 501, 502, 503):
+        # Some applications return error output with a 200 status.
+        if response.status_code != 200 and response.status_code < 400:
             return []
-        if not _is_html(response):
+        if not response.content_type.startswith(_ERROR_CONTENT_TYPES):
             return []
-
-        body_text = response.text[:50_000]  # Limit search scope for performance.
-        matched_text = None
-        for pattern in _ERROR_DISCLOSURE_PATTERNS:
-            m = pattern.search(body_text)
-            if m:
-                matched_text = m.group(0)[:200]
-                break
-
-        if matched_text is None:
+        matched = _first_match(_ERROR_PATTERNS, response.text)
+        if matched is None:
             return []
 
         return [
-            Finding(
-                check_id=self.check_id,
+            self._finding(
+                response,
                 title="Verbose error page or stack trace exposed",
                 description=(
                     f"The response at '{response.url}' contains a verbose error message or "
@@ -243,22 +190,17 @@ class VerboseErrorDisclosureCheck(BaseCheck):
                 ),
                 severity=Severity.medium,
                 confidence=Confidence.probable,
-                detection_method=DetectionMethod.passive_body,
-                affected_url=response.url,
-                affected_component="Error handling",
-                owasp=_OWASP_A02,
+                component="Error handling",
                 cwe_ids=[209, 200],
-                evidence=Evidence(
-                    summary="Response body contains stack trace or verbose error indicators.",
-                    http=_http_evidence(response),
-                    observed_value=matched_text,
-                    expected_value="(generic error page with no internal details)",
-                ),
+                summary="Response body contains stack trace or verbose error indicators.",
+                observed=matched,
+                expected="(generic error page with no internal details)",
                 remediation=(
                     "Configure your application and framework to suppress detailed error output:\n"
                     "  Django:  Set DEBUG = False in production.\n"
                     "  Rails:   Set config.consider_all_requests_local = false.\n"
                     "  PHP:     Set display_errors = Off; log_errors = On.\n"
+                    "  Express: Set NODE_ENV=production.\n"
                     "  Spring:  Configure a custom /error endpoint.\n"
                     "Return a generic error page to users while logging full details server-side."
                 ),
@@ -270,114 +212,91 @@ class VerboseErrorDisclosureCheck(BaseCheck):
                     "Documentation pages and developer tutorials may include error message "
                     "examples in their content, triggering this check. Confidence is PROBABLE."
                 ),
-                scanner_version=__version__,
             )
         ]
 
 
-# ---------------------------------------------------------------------------
-# DSC-003 — Technology disclosure headers
-# ---------------------------------------------------------------------------
-
-
 class TechnologyDisclosureHeaderCheck(BaseCheck):
     check_id = "DSC-003"
-    name = "Server technology disclosed in response headers"
+    name = "Technology disclosed in response headers"
     description = (
         "Checks for response headers that disclose server-side technology names and versions "
         "(X-Powered-By, X-AspNet-Version, etc.), which provide attackers with a roadmap for "
         "targeted exploitation."
     )
+    owasp = OWASP_A02
+    detection_method = DetectionMethod.passive_header
 
     def run(self, response: HttpResponse) -> list[Finding]:
-        findings = []
+        return [
+            self._header_finding(response, header, value)
+            for header in _DISCLOSURE_HEADERS
+            if (value := response.header(header)) and value != "[REDACTED]"
+        ]
 
-        for header_key, header_display in _DISCLOSURE_HEADERS:
-            value = response.header(header_key)
-            if not value or value == "[REDACTED]":
-                continue
-
-            findings.append(
-                Finding(
-                    check_id=self.check_id,
-                    title=f"Technology disclosed via '{header_display}' header",
-                    description=(
-                        f"The response includes the '{header_display}' header with value: "
-                        f"'{value}'. This header reveals the server-side technology stack, "
-                        "helping attackers identify known vulnerabilities specific to that "
-                        "version and platform."
-                    ),
-                    severity=Severity.info,
-                    confidence=Confidence.confirmed,
-                    detection_method=DetectionMethod.passive_header,
-                    affected_url=response.url,
-                    affected_component=header_display,
-                    owasp=_OWASP_A02,
-                    cwe_ids=[200, 16],
-                    evidence=Evidence(
-                        summary=f"'{header_display}' header reveals technology: '{value}'.",
-                        http=_http_evidence(response),
-                        observed_value=f"{header_display}: {value}",
-                        expected_value=f"('{header_display}' header absent or suppressed)",
-                    ),
-                    remediation=(
-                        "Configure your server to suppress or remove the "
-                        f"'{header_display}' header:\n"
-                        "  PHP:       Set expose_php = Off in php.ini\n"
-                        '  ASP.NET:   httpRuntime enableVersionHeader="false"\n'
-                        "  IIS:       Use URL Rewrite or custom headers to remove it.\n"
-                        "  Node/Express: app.disable('x-powered-by') or use helmet.js\n"
-                        "  Generic:   Use a reverse proxy (Nginx/Caddy) to strip headers."
-                    ),
-                    references=[
-                        "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/01-Information_Gathering/08-Fingerprint_Web_Application_Framework",
-                        "https://cwe.mitre.org/data/definitions/200.html",
-                    ],
-                    scanner_version=__version__,
-                )
-            )
-
-        return findings
-
-
-# ---------------------------------------------------------------------------
-# DSC-004 — Mixed content
-# ---------------------------------------------------------------------------
+    def _header_finding(self, response: HttpResponse, header: str, value: str) -> Finding:
+        return self._finding(
+            response,
+            title=f"Technology disclosed via '{header}' header",
+            description=(
+                f"The response includes the '{header}' header with value: "
+                f"'{value}'. This header reveals the server-side technology stack, "
+                "helping attackers identify known vulnerabilities specific to that "
+                "version and platform."
+            ),
+            severity=Severity.info,
+            component=header,
+            cwe_ids=[200, 16],
+            summary=f"'{header}' header reveals technology: '{value}'.",
+            observed=f"{header}: {value}",
+            expected=f"('{header}' header absent or suppressed)",
+            remediation=(
+                f"Configure your server to suppress or remove the '{header}' header:\n"
+                "  PHP:       Set expose_php = Off in php.ini\n"
+                '  ASP.NET:   httpRuntime enableVersionHeader="false"\n'
+                "  IIS:       Use URL Rewrite or custom headers to remove it.\n"
+                "  Node/Express: app.disable('x-powered-by') or use helmet.js\n"
+                "  Generic:   Use a reverse proxy (Nginx/Caddy) to strip headers."
+            ),
+            references=[
+                "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/01-Information_Gathering/08-Fingerprint_Web_Application_Framework",
+                "https://cwe.mitre.org/data/definitions/200.html",
+            ],
+        )
 
 
 class MixedContentCheck(BaseCheck):
     check_id = "DSC-004"
-    name = "Mixed content — HTTP resources on HTTPS page"
+    name = "Mixed content on HTTPS page"
     description = (
-        "Checks whether an HTTPS page references HTTP resources via src, href, or action "
-        "attributes. Mixed content degrades transport security because some resources are "
-        "loaded without TLS encryption."
+        "Checks whether an HTTPS page loads scripts, styles, media, or frames from http:// "
+        "URLs, or submits forms to them. Mixed content degrades transport security because "
+        "some resources are loaded without TLS encryption."
     )
+    owasp = OWASP_A04
+    detection_method = DetectionMethod.passive_body
 
     def run(self, response: HttpResponse) -> list[Finding]:
-        if not response.url.startswith("https://"):
+        if not response.is_https or not is_html_page(response):
             return []
-        if response.status_code != 200:
-            return []
-        if not _is_html(response):
-            return []
+        csp = (response.header("content-security-policy") or "").lower()
+        if "upgrade-insecure-requests" in csp:
+            return []  # Browsers rewrite these URLs to https:// before loading them.
 
-        body_text = response.text[:100_000]  # Reasonable search window.
-        matches = _MIXED_CONTENT_PATTERN.findall(body_text)
-
-        if not matches:
+        insecure = {
+            f"<{resource.kind}> {resource.url}": None
+            for resource in response.page.resources
+            if resource.url.lower().startswith("http://")
+        }
+        if not insecure:
             return []
-
-        # Deduplicate and limit to first 5 examples.
-        unique_matches = list(dict.fromkeys(matches))[:5]
-        excerpt = "; ".join(unique_matches[:3])
 
         return [
-            Finding(
-                check_id=self.check_id,
+            self._finding(
+                response,
                 title="HTTPS page loads resources over plain HTTP (mixed content)",
                 description=(
-                    f"The HTTPS page at '{response.url}' references {len(unique_matches)} "
+                    f"The HTTPS page at '{response.url}' references {len(insecure)} "
                     "resource(s) via http:// URLs. Modern browsers block or warn on mixed "
                     "content because HTTP resources are loaded without TLS protection, "
                     "allowing a network attacker to modify them in transit (e.g., inject "
@@ -385,23 +304,14 @@ class MixedContentCheck(BaseCheck):
                 ),
                 severity=Severity.medium,
                 confidence=Confidence.probable,
-                detection_method=DetectionMethod.passive_body,
-                affected_url=response.url,
-                affected_component="Mixed content references",
-                owasp=_OWASP_A04,
+                component="Mixed content references",
                 cwe_ids=[319, 829],
-                evidence=Evidence(
-                    summary=(
-                        f"Found {len(unique_matches)} HTTP resource reference(s) on HTTPS page."
-                    ),
-                    http=_http_evidence(response),
-                    observed_value=excerpt[:500],
-                    expected_value="(all resources loaded over https://)",
-                ),
+                summary=f"Found {len(insecure)} HTTP resource reference(s) on HTTPS page.",
+                observed="; ".join(list(insecure)[:5]),
+                expected="(all resources loaded over https://)",
                 remediation=(
                     "Replace all http:// references with https:// in your templates and code.\n"
-                    "Use protocol-relative URLs (//example.com/resource) where cross-protocol "
-                    "support is needed. Enable 'upgrade-insecure-requests' in your CSP:\n"
+                    "As a safety net, have browsers upgrade any that remain:\n"
                     "  Content-Security-Policy: upgrade-insecure-requests\n"
                     "Also configure your CDN or asset pipeline to enforce HTTPS URLs."
                 ),
@@ -410,18 +320,12 @@ class MixedContentCheck(BaseCheck):
                     "https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP#upgrade_insecure_requests",
                 ],
                 false_positive_notes=(
-                    "This check scans HTML body text for http:// in attribute values. "
-                    "Documentation examples, code samples, and data attributes containing URLs "
-                    "may trigger false positives. Confidence is PROBABLE — verify in DevTools."
+                    "Browsers upgrade some image, audio, and video requests to HTTPS on their "
+                    "own. Confidence is PROBABLE; verify in the browser's developer tools."
                 ),
-                scanner_version=__version__,
             )
         ]
 
-
-# ---------------------------------------------------------------------------
-# Registry
-# ---------------------------------------------------------------------------
 
 ALL_DISCLOSURE_CHECKS: list[BaseCheck] = [
     DirectoryListingCheck(),

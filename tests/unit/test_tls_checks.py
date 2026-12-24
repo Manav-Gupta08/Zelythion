@@ -6,6 +6,8 @@ All tests use mock HttpResponse objects — no network requests are made.
 
 from __future__ import annotations
 
+import pytest
+
 from zelythion.checks.tls import (
     MissingHttpsRedirectCheck,
     PlainHttpTargetCheck,
@@ -186,3 +188,15 @@ class TestSensitivePlainHttpPageCheck:
         findings = self.check.run(resp)
         assert findings[0].false_positive_notes is not None
         assert len(findings[0].false_positive_notes) > 0
+
+    @pytest.mark.parametrize(
+        "path", ["/login.php", "/en/login", "/user/sign-in/", "/ADMIN", "/api", "/wp-login.php"]
+    )
+    def test_whole_segments_match(self, path: str) -> None:
+        assert len(self.check.run(_make_response(url=f"http://example.com{path}"))) == 1
+
+    @pytest.mark.parametrize(
+        "path", ["/authors", "/payload", "/profiles-in-courage", "/docs/api/", "/securenotes"]
+    )
+    def test_lookalike_paths_do_not_match(self, path: str) -> None:
+        assert self.check.run(_make_response(url=f"http://example.com{path}")) == []

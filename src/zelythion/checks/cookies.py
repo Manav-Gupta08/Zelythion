@@ -1,29 +1,27 @@
 """
-Cookie attribute checks — OWASP A02:2025 Security Misconfiguration.
+Cookie attribute checks.
 
 Checks implemented:
   CKI-001  Cookie missing Secure flag
   CKI-002  Cookie missing HttpOnly flag
   CKI-003  Cookie missing or weak SameSite attribute
-  CKI-004  Cookie with overly broad Domain scope
-  CKI-005  Session cookie without expiry (informational)
 
 Coverage notes:
-- All checks are PASSIVE — they inspect Set-Cookie response headers.
-- Each Set-Cookie header is parsed individually; a page setting multiple
-  cookies may produce multiple findings.
-- The Secure flag check only fires on HTTPS responses. On HTTP, the flag
-  would be ineffective anyway (the entire transport is insecure).
-  The correct finding for HTTP sessions is a transport-level finding.
-- SameSite=None without Secure is treated as a higher-severity finding
-  because it actively downgrades cross-site cookie protections.
+- All checks are passive. They inspect Set-Cookie headers, including those sent
+  by redirects. Cookie values are redacted before the checks see them.
+- Each cookie is checked individually, so a page setting several cookies may
+  produce several findings.
+- Set-Cookie headers that delete a cookie are ignored.
+- The Secure flag check only fires on HTTPS responses. On HTTP the whole
+  transport is insecure, which is a transport-level finding.
+- SameSite=None without Secure is treated as a higher-severity finding because
+  it actively downgrades cross-site cookie protections.
 
 False-positive conditions:
 - CKI-001: Third-party analytics cookies injected by CDNs may lack Secure.
-  The scanner reports what it observes — origin config may differ.
-- CKI-002: Some SSO redirect cookies are intentionally readable by JS.
+  The scanner reports what it observes; origin config may differ.
+- CKI-002: Some cookies are intentionally readable by JavaScript.
   Treat as informational if no sensitive data is stored.
-- CKI-005: Non-session cookies (preferences, analytics) legitimately lack expiry.
 
 References:
   https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/06-Session_Management_Testing/02-Testing_for_Cookies_Attributes
@@ -33,151 +31,96 @@ References:
 
 from __future__ import annotations
 
-import logging
-import re
+from abc import abstractmethod
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
-from zelythion import __version__
-from zelythion.checks.base import BaseCheck
-from zelythion.http_client import HttpResponse
-from zelythion.models import (
-    Confidence,
-    DetectionMethod,
-    Evidence,
-    Finding,
-    HttpEvidence,
-    OWASPMapping,
-    Severity,
-)
+from zelythion.checks.base import OWASP_A02, BaseCheck
+from zelythion.http_client import HttpResponse, SetCookie
+from zelythion.models import DetectionMethod, Finding, Severity
 
-logger = logging.getLogger(__name__)
-
-_OWASP_A02 = OWASPMapping(
-    edition="2025",
-    category_id="A02",
-    category_name="Security Misconfiguration",
-)
+_LIFETIME = frozenset({"expires", "max-age"})
 
 
-# ---------------------------------------------------------------------------
-# Cookie parser
-# ---------------------------------------------------------------------------
-
-
-@dataclass
+@dataclass(frozen=True)
 class ParsedCookie:
-    """Minimal representation of a Set-Cookie header value."""
+    """The security-relevant parts of a Set-Cookie header."""
 
-    raw: str
     name: str
     secure: bool
     http_only: bool
-    same_site: str | None  # "strict", "lax", "none", or None if absent
-    domain: str | None
-    path: str | None
-    has_expiry: bool  # True if Expires or Max-Age is present
+    same_site: str | None
+    """Lowercase SameSite value, "" if present without one, or None if absent."""
+    is_deletion: bool
+    """True if the header expires the cookie immediately."""
+    observed: str
+    """The header without its lifetime, which often differs on every response."""
 
 
-def parse_set_cookie(raw: str) -> ParsedCookie:
-    """
-    Parse a raw Set-Cookie header value into a ParsedCookie.
+def parse_set_cookie(header: str) -> ParsedCookie:
+    """Parse a Set-Cookie header the way browsers do (RFC 6265, section 5.2)."""
+    pair, *raw_attributes = header.split(";")
+    name, equals, _value = pair.partition("=")
 
-    This is a best-effort parser for the common subset of cookie attributes.
-    It does not handle every edge case in RFC 6265.
-    """
-    parts = [p.strip() for p in raw.split(";")]
-    name = parts[0].split("=")[0].strip() if "=" in parts[0] else parts[0].strip()
-
-    attrs_lower = {p.split("=")[0].strip().lower(): p for p in parts[1:]}
-
-    secure = "secure" in attrs_lower
-    http_only = "httponly" in attrs_lower
-
-    same_site: str | None = None
-    if "samesite" in attrs_lower:
-        ss_part = attrs_lower["samesite"]
-        if "=" in ss_part:
-            same_site = ss_part.split("=", 1)[1].strip().lower()
-        else:
-            same_site = ""  # Present but no value — treat as misconfigured
-
-    domain: str | None = None
-    if "domain" in attrs_lower:
-        dp = attrs_lower["domain"]
-        domain = dp.split("=", 1)[1].strip() if "=" in dp else None
-
-    path: str | None = None
-    if "path" in attrs_lower:
-        pp = attrs_lower["path"]
-        path = pp.split("=", 1)[1].strip() if "=" in pp else None
-
-    has_expiry = "expires" in attrs_lower or "max-age" in attrs_lower
+    attributes: dict[str, str] = {}
+    for attribute in raw_attributes:
+        key, _, value = attribute.partition("=")
+        attributes[key.strip().lower()] = value.strip()
 
     return ParsedCookie(
-        raw=raw,
-        name=name,
-        secure=secure,
-        http_only=http_only,
-        same_site=same_site,
-        domain=domain,
-        path=path,
-        has_expiry=has_expiry,
-    )
-
-
-def _get_cookies(response: HttpResponse) -> list[ParsedCookie]:
-    """Extract and parse all Set-Cookie headers from the response."""
-    cookies: list[ParsedCookie] = []
-    # httpx stores multiple headers with the same name — check raw headers
-    raw_cookies = response.headers.get("set-cookie")
-    # Note: httpx collapses multiple set-cookie headers with comma. We handle single value here.
-    # In Phase 4 (full crawler integration), the HTTP client will preserve individual headers.
-    if raw_cookies and raw_cookies != "[REDACTED]":
-        # Handle comma-separated cookies (httpx may join them) with a naive split
-        # that avoids splitting on commas inside Expires dates.
-        # RFC 6265 prohibits commas in attribute values except Expires.
-        # We split on "; path" boundaries as a heuristic.
-        for raw in _split_set_cookie_header(raw_cookies):
-            try:
-                cookies.append(parse_set_cookie(raw))
-            except Exception:
-                logger.debug("Failed to parse Set-Cookie: %r", raw)
-    return cookies
-
-
-def _split_set_cookie_header(value: str) -> list[str]:
-    """
-    Split a (potentially concatenated) Set-Cookie header into individual cookies.
-
-    httpx may join multiple Set-Cookie headers with ", ". The challenge is that
-    Expires values also contain commas. We detect new cookie boundaries by
-    looking for ", " followed by a pattern that looks like a new cookie name.
-    """
-    # Simple heuristic: split on ", " followed by <token>=<token> (new cookie name=value)
-    parts = re.split(r",\s*(?=[^,;=]+=[^,;=]+(?:;|$))", value)
-    return [p.strip() for p in parts if p.strip()]
-
-
-def _http_evidence(response: HttpResponse, cookie_name: str, observed: str) -> Evidence:
-    return Evidence(
-        summary=f"Cookie '{cookie_name}' has a missing or weak security attribute.",
-        http=HttpEvidence(
-            url=response.url,
-            method="GET",
-            status_code=response.status_code,
-            response_headers=dict(response.headers),
-            response_time_ms=response.elapsed_ms,
+        name=name.strip() if equals and name.strip() else "(unnamed)",
+        secure="secure" in attributes,
+        http_only="httponly" in attributes,
+        same_site=attributes["samesite"].lower() if "samesite" in attributes else None,
+        is_deletion=_is_expired(attributes),
+        observed=";".join(
+            [pair, *(a for a in raw_attributes if a.split("=")[0].strip().lower() not in _LIFETIME)]
         ),
-        observed_value=observed,
     )
 
 
-# ---------------------------------------------------------------------------
-# CKI-001 — Missing Secure flag
-# ---------------------------------------------------------------------------
+def _is_expired(attributes: dict[str, str]) -> bool:
+    """Return True if Max-Age, or Expires in its absence, is not in the future."""
+    if "max-age" in attributes:
+        try:
+            return int(attributes["max-age"]) <= 0
+        except ValueError:
+            pass
+    try:
+        expires = parsedate_to_datetime(attributes.get("expires", ""))
+    except (ValueError, TypeError, OverflowError):
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=UTC)
+    return expires <= datetime.now(tz=UTC)
 
 
-class MissingSecureFlagCheck(BaseCheck):
+class CookieCheck(BaseCheck):
+    """Base class for checks that look at one cookie at a time."""
+
+    owasp = OWASP_A02
+    detection_method = DetectionMethod.passive_cookie
+
+    def run(self, response: HttpResponse) -> list[Finding]:
+        findings = []
+        for set_cookie in response.set_cookies:
+            cookie = parse_set_cookie(set_cookie.header)
+            if cookie.is_deletion:
+                continue
+            finding = self._check_cookie(response, set_cookie, cookie)
+            if finding is not None:
+                findings.append(finding)
+        return findings
+
+    @abstractmethod
+    def _check_cookie(
+        self, response: HttpResponse, set_cookie: SetCookie, cookie: ParsedCookie
+    ) -> Finding | None:
+        """Return a finding if the cookie is misconfigured."""
+
+
+class MissingSecureFlagCheck(CookieCheck):
     check_id = "CKI-001"
     name = "Cookie missing Secure flag"
     description = (
@@ -185,54 +128,41 @@ class MissingSecureFlagCheck(BaseCheck):
         "Without it, the cookie will be transmitted over plain HTTP connections."
     )
 
-    def run(self, response: HttpResponse) -> list[Finding]:
-        # Secure flag is only meaningful on HTTPS responses.
-        if not response.url.startswith("https://"):
-            return []
+    def _check_cookie(
+        self, response: HttpResponse, set_cookie: SetCookie, cookie: ParsedCookie
+    ) -> Finding | None:
+        if cookie.secure or not set_cookie.url.startswith("https://"):
+            return None
 
-        findings = []
-        for cookie in _get_cookies(response):
-            if cookie.secure:
-                continue
-            findings.append(
-                Finding(
-                    check_id=self.check_id,
-                    title=f"Cookie '{cookie.name}' is missing the Secure flag",
-                    description=(
-                        f"The cookie '{cookie.name}' is set over HTTPS but does not include "
-                        "the Secure flag. Without this flag, the browser will transmit the "
-                        "cookie over any HTTP connection to the same domain, where it can be "
-                        "intercepted by a network attacker (e.g., on shared Wi-Fi)."
-                    ),
-                    severity=Severity.medium,
-                    confidence=Confidence.confirmed,
-                    detection_method=DetectionMethod.passive_cookie,
-                    affected_url=response.url,
-                    affected_component=f"Cookie: {cookie.name}",
-                    owasp=_OWASP_A02,
-                    cwe_ids=[614, 311],
-                    evidence=_http_evidence(response, cookie.name, cookie.raw),
-                    remediation=(
-                        f"Add the Secure flag to the '{cookie.name}' cookie:\n"
-                        f"  Set-Cookie: {cookie.name}=<value>; Secure; ...\n"
-                        "Ensure all sensitive cookies include Secure."
-                    ),
-                    references=[
-                        "https://developer.mozilla.org/en-US/docs/Web/HTTP/Cookies#restrict_access_to_cookies",
-                        "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/06-Session_Management_Testing/02-Testing_for_Cookies_Attributes",
-                    ],
-                    scanner_version=__version__,
-                )
-            )
-        return findings
+        return self._finding(
+            response,
+            title=f"Cookie '{cookie.name}' is missing the Secure flag",
+            description=(
+                f"The cookie '{cookie.name}' is set over HTTPS but does not include "
+                "the Secure flag. Without this flag, the browser will transmit the "
+                "cookie over any HTTP connection to the same domain, where it can be "
+                "intercepted by a network attacker (e.g., on shared Wi-Fi)."
+            ),
+            severity=Severity.medium,
+            component=f"Cookie: {cookie.name}",
+            cwe_ids=[614, 311],
+            summary=f"Cookie '{cookie.name}' is set without the Secure attribute.",
+            observed=cookie.observed,
+            expected=f"{cookie.name}=<value>; Secure; ...",
+            remediation=(
+                f"Add the Secure flag to the '{cookie.name}' cookie:\n"
+                f"  Set-Cookie: {cookie.name}=<value>; Secure; ...\n"
+                "Ensure all sensitive cookies include Secure."
+            ),
+            references=[
+                "https://developer.mozilla.org/en-US/docs/Web/HTTP/Cookies#restrict_access_to_cookies",
+                "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/06-Session_Management_Testing/02-Testing_for_Cookies_Attributes",
+            ],
+            url=set_cookie.url,
+        )
 
 
-# ---------------------------------------------------------------------------
-# CKI-002 — Missing HttpOnly flag
-# ---------------------------------------------------------------------------
-
-
-class MissingHttpOnlyFlagCheck(BaseCheck):
+class MissingHttpOnlyFlagCheck(CookieCheck):
     check_id = "CKI-002"
     name = "Cookie missing HttpOnly flag"
     description = (
@@ -240,55 +170,46 @@ class MissingHttpOnlyFlagCheck(BaseCheck):
         "which reduces the impact of XSS attacks."
     )
 
-    def run(self, response: HttpResponse) -> list[Finding]:
-        findings = []
-        for cookie in _get_cookies(response):
-            if cookie.http_only:
-                continue
-            findings.append(
-                Finding(
-                    check_id=self.check_id,
-                    title=f"Cookie '{cookie.name}' is missing the HttpOnly flag",
-                    description=(
-                        f"The cookie '{cookie.name}' does not include the HttpOnly flag. "
-                        "Without this flag, the cookie value is accessible via JavaScript "
-                        "(document.cookie). In the event of a cross-site scripting (XSS) "
-                        "vulnerability, an attacker could steal this cookie and hijack "
-                        "the user's session."
-                    ),
-                    severity=Severity.medium,
-                    confidence=Confidence.confirmed,
-                    detection_method=DetectionMethod.passive_cookie,
-                    affected_url=response.url,
-                    affected_component=f"Cookie: {cookie.name}",
-                    owasp=_OWASP_A02,
-                    cwe_ids=[1004, 79],
-                    evidence=_http_evidence(response, cookie.name, cookie.raw),
-                    remediation=(
-                        f"Add the HttpOnly flag to the '{cookie.name}' cookie:\n"
-                        f"  Set-Cookie: {cookie.name}=<value>; HttpOnly; ...\n"
-                        "Session cookies and other sensitive cookies should always be HttpOnly."
-                    ),
-                    references=[
-                        "https://developer.mozilla.org/en-US/docs/Web/HTTP/Cookies#restrict_access_to_cookies",
-                        "https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#httponly-attribute",
-                    ],
-                    false_positive_notes=(
-                        "Some cookies are intentionally readable by JavaScript (e.g., CSRF tokens "
-                        "that must be read and sent in request headers). Review before remediating."
-                    ),
-                    scanner_version=__version__,
-                )
-            )
-        return findings
+    def _check_cookie(
+        self, response: HttpResponse, set_cookie: SetCookie, cookie: ParsedCookie
+    ) -> Finding | None:
+        if cookie.http_only:
+            return None
+
+        return self._finding(
+            response,
+            title=f"Cookie '{cookie.name}' is missing the HttpOnly flag",
+            description=(
+                f"The cookie '{cookie.name}' does not include the HttpOnly flag. "
+                "Without this flag, the cookie value is accessible via JavaScript "
+                "(document.cookie). In the event of a cross-site scripting (XSS) "
+                "vulnerability, an attacker could steal this cookie and hijack "
+                "the user's session."
+            ),
+            severity=Severity.medium,
+            component=f"Cookie: {cookie.name}",
+            cwe_ids=[1004, 79],
+            summary=f"Cookie '{cookie.name}' is set without the HttpOnly attribute.",
+            observed=cookie.observed,
+            expected=f"{cookie.name}=<value>; HttpOnly; ...",
+            remediation=(
+                f"Add the HttpOnly flag to the '{cookie.name}' cookie:\n"
+                f"  Set-Cookie: {cookie.name}=<value>; HttpOnly; ...\n"
+                "Session cookies and other sensitive cookies should always be HttpOnly."
+            ),
+            references=[
+                "https://developer.mozilla.org/en-US/docs/Web/HTTP/Cookies#restrict_access_to_cookies",
+                "https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#httponly-attribute",
+            ],
+            false_positive_notes=(
+                "Some cookies are intentionally readable by JavaScript (e.g., CSRF tokens "
+                "that must be read and sent in request headers). Review before remediating."
+            ),
+            url=set_cookie.url,
+        )
 
 
-# ---------------------------------------------------------------------------
-# CKI-003 — Missing or weak SameSite attribute
-# ---------------------------------------------------------------------------
-
-
-class WeakSameSiteCheck(BaseCheck):
+class WeakSameSiteCheck(CookieCheck):
     check_id = "CKI-003"
     name = "Cookie missing or weak SameSite attribute"
     description = (
@@ -296,75 +217,58 @@ class WeakSameSiteCheck(BaseCheck):
         "SameSite=None without Secure, or no SameSite at all, weakens CSRF protections."
     )
 
-    def run(self, response: HttpResponse) -> list[Finding]:
-        findings = []
-        for cookie in _get_cookies(response):
-            ss = cookie.same_site
+    def _check_cookie(
+        self, response: HttpResponse, set_cookie: SetCookie, cookie: ParsedCookie
+    ) -> Finding | None:
+        if cookie.same_site in ("strict", "lax"):
+            return None
 
-            if ss in ("strict", "lax"):
-                continue  # Correctly configured
-
-            # Determine severity based on the specific misconfiguration.
-            if ss == "none" and not cookie.secure:
-                # SameSite=None without Secure is actively misconfigured and
-                # modern browsers will reject this combination.
-                severity = Severity.high
-                issue = (
-                    "SameSite=None requires the Secure flag. Without it, modern browsers "
-                    "reject the cookie entirely, breaking functionality. This combination "
-                    "also allows cross-site request forgery attacks in older browsers."
-                )
-            elif ss == "none":
-                severity = Severity.medium
-                issue = (
-                    "SameSite=None disables all cross-site cookie restrictions, allowing "
-                    "the cookie to be sent in cross-site requests. This weakens CSRF "
-                    "protections and should only be used when cross-site cookie sharing "
-                    "is explicitly required (e.g., third-party OAuth flows)."
-                )
-            else:
-                # Absent or malformed SameSite
-                severity = Severity.low
-                issue = (
-                    "The cookie has no SameSite attribute. Modern browsers default to "
-                    "SameSite=Lax, but this is not guaranteed across all browsers and "
-                    "should be set explicitly."
-                )
-
-            findings.append(
-                Finding(
-                    check_id=self.check_id,
-                    title=f"Cookie '{cookie.name}' has weak SameSite configuration",
-                    description=(
-                        f"The cookie '{cookie.name}' has a SameSite misconfiguration: {issue}"
-                    ),
-                    severity=severity,
-                    confidence=Confidence.confirmed,
-                    detection_method=DetectionMethod.passive_cookie,
-                    affected_url=response.url,
-                    affected_component=f"Cookie: {cookie.name}",
-                    owasp=_OWASP_A02,
-                    cwe_ids=[352, 1275],
-                    evidence=_http_evidence(response, cookie.name, cookie.raw),
-                    remediation=(
-                        f"Set the SameSite attribute on '{cookie.name}':\n"
-                        f"  Set-Cookie: {cookie.name}=<value>; SameSite=Strict; ...\n"
-                        "Use Strict for session cookies. Use Lax for cookies needed "
-                        "in top-level navigation. Only use None for explicitly cross-site cookies."
-                    ),
-                    references=[
-                        "https://developer.mozilla.org/en-US/docs/Web/HTTP/Cookies#controlling_third-party_cookies_with_samesite",
-                        "https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html",
-                    ],
-                    scanner_version=__version__,
-                )
+        if cookie.same_site == "none" and not cookie.secure:
+            severity = Severity.high
+            issue = (
+                "SameSite=None requires the Secure flag. Without it, modern browsers "
+                "reject the cookie entirely, breaking functionality. This combination "
+                "also allows cross-site request forgery attacks in older browsers."
             )
-        return findings
+        elif cookie.same_site == "none":
+            severity = Severity.medium
+            issue = (
+                "SameSite=None disables all cross-site cookie restrictions, allowing "
+                "the cookie to be sent in cross-site requests. This weakens CSRF "
+                "protections and should only be used when cross-site cookie sharing "
+                "is explicitly required (e.g., third-party OAuth flows)."
+            )
+        else:
+            severity = Severity.low
+            issue = (
+                "The cookie has no valid SameSite attribute. Modern browsers default to "
+                "SameSite=Lax, but this is not guaranteed across all browsers and "
+                "should be set explicitly."
+            )
 
+        return self._finding(
+            response,
+            title=f"Cookie '{cookie.name}' has weak SameSite configuration",
+            description=f"The cookie '{cookie.name}' has a SameSite misconfiguration: {issue}",
+            severity=severity,
+            component=f"Cookie: {cookie.name}",
+            cwe_ids=[352, 1275],
+            summary=f"Cookie '{cookie.name}' has a missing or weak SameSite attribute.",
+            observed=cookie.observed,
+            expected=f"{cookie.name}=<value>; SameSite=Lax; ...  or  SameSite=Strict",
+            remediation=(
+                f"Set the SameSite attribute on '{cookie.name}':\n"
+                f"  Set-Cookie: {cookie.name}=<value>; SameSite=Strict; ...\n"
+                "Use Strict for session cookies. Use Lax for cookies needed "
+                "in top-level navigation. Only use None for explicitly cross-site cookies."
+            ),
+            references=[
+                "https://developer.mozilla.org/en-US/docs/Web/HTTP/Cookies#controlling_third-party_cookies_with_samesite",
+                "https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html",
+            ],
+            url=set_cookie.url,
+        )
 
-# ---------------------------------------------------------------------------
-# Registry
-# ---------------------------------------------------------------------------
 
 ALL_COOKIE_CHECKS: list[BaseCheck] = [
     MissingSecureFlagCheck(),

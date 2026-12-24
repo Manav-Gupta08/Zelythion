@@ -15,6 +15,8 @@ No network requests are made.
 
 from __future__ import annotations
 
+import pytest
+
 from zelythion.checks.cookies import (
     MissingHttpOnlyFlagCheck,
     MissingSecureFlagCheck,
@@ -30,7 +32,7 @@ from zelythion.checks.headers import (
     MissingXFrameOptionsCheck,
     ServerVersionDisclosureCheck,
 )
-from zelythion.http_client import HttpResponse
+from zelythion.http_client import HttpResponse, SetCookie
 from zelythion.models import Confidence, Severity
 
 # ---------------------------------------------------------------------------
@@ -43,6 +45,7 @@ def _make_response(
     status: int = 200,
     headers: dict[str, str] | None = None,
     body: bytes = b"<html><body>Hello</body></html>",
+    cookies: list[str] | None = None,
 ) -> HttpResponse:
     base_headers = {"content-type": "text/html; charset=utf-8"}
     if headers:
@@ -52,6 +55,7 @@ def _make_response(
         status_code=status,
         headers={k.lower(): v for k, v in base_headers.items()},
         body=body,
+        set_cookies=[SetCookie(url, header) for header in cookies or []],
         elapsed_ms=50.0,
     )
 
@@ -317,7 +321,7 @@ class TestMissingSecureFlag:
     def test_fires_on_https_cookie_without_secure(self) -> None:
         resp = _make_response(
             url="https://example.com/",
-            headers={"set-cookie": "session=abc; HttpOnly; SameSite=Strict"},
+            cookies=["session=abc; HttpOnly; SameSite=Strict"],
         )
         findings = self.check.run(resp)
         assert len(findings) == 1
@@ -326,7 +330,7 @@ class TestMissingSecureFlag:
     def test_no_finding_with_secure_flag(self) -> None:
         resp = _make_response(
             url="https://example.com/",
-            headers={"set-cookie": "session=abc; Secure; HttpOnly"},
+            cookies=["session=abc; Secure; HttpOnly"],
         )
         assert self.check.run(resp) == []
 
@@ -334,7 +338,7 @@ class TestMissingSecureFlag:
         # Secure flag check must not fire on HTTP — the transport is the issue.
         resp = _make_response(
             url="http://example.com/",
-            headers={"set-cookie": "session=abc; HttpOnly"},
+            cookies=["session=abc; HttpOnly"],
         )
         assert self.check.run(resp) == []
 
@@ -354,7 +358,7 @@ class TestMissingHttpOnlyFlag:
 
     def test_fires_without_httponly(self) -> None:
         resp = _make_response(
-            headers={"set-cookie": "session=abc; Secure; SameSite=Strict"},
+            cookies=["session=abc; Secure; SameSite=Strict"],
         )
         findings = self.check.run(resp)
         assert len(findings) == 1
@@ -362,7 +366,7 @@ class TestMissingHttpOnlyFlag:
 
     def test_no_finding_with_httponly(self) -> None:
         resp = _make_response(
-            headers={"set-cookie": "session=abc; HttpOnly; Secure"},
+            cookies=["session=abc; HttpOnly; Secure"],
         )
         assert self.check.run(resp) == []
 
@@ -381,7 +385,7 @@ class TestWeakSameSite:
         self.check = WeakSameSiteCheck()
 
     def test_fires_when_samesite_absent(self) -> None:
-        resp = _make_response(headers={"set-cookie": "session=abc; Secure; HttpOnly"})
+        resp = _make_response(cookies=["session=abc; Secure; HttpOnly"])
         findings = self.check.run(resp)
         assert len(findings) == 1
         assert findings[0].check_id == "CKI-003"
@@ -390,7 +394,7 @@ class TestWeakSameSite:
     def test_samesite_none_without_secure_is_high(self) -> None:
         resp = _make_response(
             url="https://example.com/",
-            headers={"set-cookie": "session=abc; SameSite=None"},
+            cookies=["session=abc; SameSite=None"],
         )
         findings = self.check.run(resp)
         assert len(findings) == 1
@@ -399,19 +403,104 @@ class TestWeakSameSite:
     def test_samesite_none_with_secure_is_medium(self) -> None:
         resp = _make_response(
             url="https://example.com/",
-            headers={"set-cookie": "session=abc; SameSite=None; Secure"},
+            cookies=["session=abc; SameSite=None; Secure"],
         )
         findings = self.check.run(resp)
         assert len(findings) == 1
         assert findings[0].severity == Severity.medium
 
     def test_no_finding_with_samesite_strict(self) -> None:
-        resp = _make_response(headers={"set-cookie": "session=abc; SameSite=Strict; Secure"})
+        resp = _make_response(cookies=["session=abc; SameSite=Strict; Secure"])
         assert self.check.run(resp) == []
 
     def test_no_finding_with_samesite_lax(self) -> None:
-        resp = _make_response(headers={"set-cookie": "session=abc; SameSite=Lax; Secure"})
+        resp = _make_response(cookies=["session=abc; SameSite=Lax; Secure"])
         assert self.check.run(resp) == []
 
     def test_no_finding_when_no_cookies(self) -> None:
         assert self.check.run(_make_response()) == []
+
+
+# ---------------------------------------------------------------------------
+# Header values that look like protection but are not
+# ---------------------------------------------------------------------------
+
+
+class TestIneffectiveHeaderValues:
+    @pytest.mark.parametrize("value", ["ALLOW-FROM https://a.example", "ALLOWALL", ""])
+    def test_invalid_x_frame_options_reported(self, value: str) -> None:
+        response = _make_response(headers={"x-frame-options": value})
+        assert len(MissingXFrameOptionsCheck().run(response)) == 1
+
+    def test_duplicated_x_frame_options_accepted(self) -> None:
+        response = _make_response(headers={"x-frame-options": "SAMEORIGIN, sameorigin"})
+        assert MissingXFrameOptionsCheck().run(response) == []
+
+    @pytest.mark.parametrize("value", ["max-age=0", "includeSubDomains", "max-age=abc"])
+    def test_disabled_hsts_reported(self, value: str) -> None:
+        findings = MissingHSTSCheck().run(
+            _make_response(headers={"strict-transport-security": value})
+        )
+        assert findings[0].evidence.observed_value == value
+
+    @pytest.mark.parametrize("value", ["includeSubDomains; Max-Age=600", 'max-age="600"'])
+    def test_hsts_directive_order_and_quoting_accepted(self, value: str) -> None:
+        response = _make_response(headers={"strict-transport-security": value})
+        assert MissingHSTSCheck().run(response) == []
+
+    def test_meta_csp_accepted(self) -> None:
+        body = b'<meta http-equiv="Content-Security-Policy" content="default-src none">'
+        assert MissingCSPCheck().run(_make_response(body=body)) == []
+
+    @pytest.mark.parametrize(
+        "server", ["Microsoft-IIS/10.0", "Werkzeug/3.0 Python/3.12", "Apache 2.4"]
+    )
+    def test_other_versioned_servers_reported(self, server: str) -> None:
+        assert ServerVersionDisclosureCheck().run(_make_response(headers={"server": server}))
+
+
+# ---------------------------------------------------------------------------
+# Cookie details
+# ---------------------------------------------------------------------------
+
+
+class TestCookieDetails:
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "sid=; Max-Age=0",
+            "sid=deleted; Max-Age=-1; Path=/",
+            "sid=; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "sid=; expires=Thu, 01-Jan-1970 00:00:00 GMT",
+        ],
+    )
+    def test_cookie_deletion_ignored(self, header: str) -> None:
+        response = _make_response(cookies=[header])
+        assert MissingSecureFlagCheck().run(response) == []
+        assert MissingHttpOnlyFlagCheck().run(response) == []
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "sid=x; Max-Age=600; Expires=Thu, 01 Jan 1970 00:00:00 GMT",  # Max-Age wins.
+            "sid=x; Expires=Fri, 01 Jan 2100 00:00:00 GMT",
+            "sid=x; Expires=garbage; Max-Age=garbage",
+        ],
+    )
+    def test_live_cookie_reported(self, header: str) -> None:
+        assert len(MissingHttpOnlyFlagCheck().run(_make_response(cookies=[header]))) == 1
+
+    def test_lifetime_left_out_so_that_repeats_can_be_merged(self) -> None:
+        cookie = parse_set_cookie("sid=[REDACTED]; Expires=Fri, 01 Jan 2100 00:00:00 GMT; Path=/")
+        assert cookie.observed == "sid=[REDACTED]; Path=/"
+
+    def test_cookie_attributed_to_the_url_that_set_it(self) -> None:
+        response = _make_response(url="https://example.com/en")
+        response.set_cookies = [SetCookie("https://example.com/", "sid=[REDACTED]")]
+        findings = MissingSecureFlagCheck().run(response)
+        assert findings[0].affected_url == "https://example.com/"
+
+    def test_one_finding_per_cookie(self) -> None:
+        response = _make_response(cookies=["a=1", "b=2", "c=3; HttpOnly"])
+        components = [f.affected_component for f in MissingHttpOnlyFlagCheck().run(response)]
+        assert components == ["Cookie: a", "Cookie: b"]
