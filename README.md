@@ -30,7 +30,7 @@ It is grounded in the **OWASP Top 10:2025** taxonomy and produces structured, ev
 findings — not vague alerts. Every finding includes what was observed, where, why it
 matters, and how to fix it.
 
-- **What it is:** A CLI security scanner with 19 passive checks, real evidence, and honest confidence levels.
+- **What it is:** A CLI security scanner with 20 passive checks, real evidence, and honest confidence levels.
 - **What it is not:** A replacement for manual penetration testing, source-code review, or established commercial security scanners.
 
 ---
@@ -68,7 +68,7 @@ matters, and how to fix it.
 - **Secret Redaction**:
   - Cookie values, credentials in headers, tokens in URLs, and private keys are removed when a finding is created, before any report exists.
 
-- **Security Checks (19)**:
+- **Security Checks (20)**:
   - **Security Headers (OWASP A02:2025, HDR-004 A04:2025)**:
     - `HDR-001`: Missing Content-Security-Policy
     - `HDR-002`: Missing X-Content-Type-Options
@@ -77,6 +77,7 @@ matters, and how to fix it.
     - `HDR-005`: Missing Referrer-Policy
     - `HDR-006`: Missing Permissions-Policy
     - `HDR-007`: Server software version disclosure via Server header
+    - `HDR-008`: Content-Security-Policy that does not stop injected scripts
   - **Cookie Security (OWASP A02:2025)**:
     - `CKI-001`: Cookie missing Secure flag
     - `CKI-002`: Cookie missing HttpOnly flag
@@ -286,6 +287,7 @@ src/zelythion/
 ├── checks/
 │   ├── base.py           # BaseCheck interface
 │   ├── headers.py        # HDR-001 - HDR-007 (security headers)
+│   ├── csp.py            # HDR-008 (quality of the Content-Security-Policy)
 │   ├── cookies.py        # CKI-001 - CKI-003 (cookie attributes)
 │   ├── tls.py            # TLS-001 - TLS-004 (transport and certificates)
 │   ├── disclosure.py     # DSC-001 - DSC-004 (information disclosure)
@@ -305,7 +307,7 @@ For detailed architectural design decisions, see [docs/architecture.md](docs/arc
 
 - **[Security Model](docs/security-model.md)**: Details authorization gates, SSRF prevention, scope enforcement, and resource bounds.
 - **[Threat Model](docs/threat-model.md)**: Documents 9 threat scenarios, attack vectors, and implemented mitigations.
-- **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 19 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
+- **[OWASP Coverage Matrix](docs/owasp-coverage.md)**: Maps all 20 checks to OWASP Top 10:2025 and CWE taxonomies with documented limitations.
 - **[Testing Guide](docs/testing.md)**: Instructions for running unit tests, test coverage, and regression test suites.
 - **[Deployment Guide](docs/deployment.md)**: Hardened Docker setup, Kubernetes considerations, and CI/CD integration.
 - **[Vulnerability Disclosure](SECURITY.md)**: Responsible disclosure policy and reporting contacts.

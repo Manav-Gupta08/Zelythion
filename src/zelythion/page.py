@@ -58,7 +58,12 @@ class HtmlPage:
     base_href: str | None = None
     links: list[str] = field(default_factory=list)
     resources: list[PageResource] = field(default_factory=list)
-    has_meta_csp: bool = False
+    meta_policies: list[str] = field(default_factory=list)
+    """Content-Security-Policies declared in <meta> tags."""
+
+    @property
+    def has_meta_csp(self) -> bool:
+        return bool(self.meta_policies)
 
     def base_url(self, page_url: str) -> str:
         """Return the URL that relative URLs on a page served from page_url resolve against."""
@@ -77,7 +82,7 @@ class HtmlPage:
             base_href=self.base_href or rendered.base_href,
             links=list(dict.fromkeys([*self.links, *rendered.links])),
             resources=list(dict.fromkeys([*self.resources, *rendered.resources])),
-            has_meta_csp=self.has_meta_csp or rendered.has_meta_csp,
+            meta_policies=list(dict.fromkeys([*self.meta_policies, *rendered.meta_policies])),
         )
 
 
@@ -103,9 +108,10 @@ class _PageParser(HTMLParser):
         elif tag == "base" and self.page.base_href is None:
             self.page.base_href = dict(attrs).get("href")
         elif tag == "meta":
-            http_equiv = dict(attrs).get("http-equiv") or ""
+            attributes = dict(attrs)
+            http_equiv = attributes.get("http-equiv") or ""
             if http_equiv.strip().lower() == "content-security-policy":
-                self.page.has_meta_csp = True
+                self.page.meta_policies.append(attributes.get("content") or "")
 
     def _add_link(self, href: str | None) -> None:
         href = (href or "").strip()

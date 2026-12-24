@@ -48,12 +48,16 @@ depends on session state not available to a passive scanner.
 | HDR-005 | Missing Referrer-Policy | Passive | Confirmed | CWE-200 | ✅ |
 | HDR-006 | Missing Permissions-Policy | Passive | Confirmed | CWE-693 | ✅ |
 | HDR-007 | Server software version disclosure | Passive | Confirmed | CWE-200 | ✅ |
+| HDR-008 | Content-Security-Policy that allows inline scripts, any host, or data: URLs | Passive | Confirmed | CWE-693 | ✅ |
 | CKI-001 | Cookie missing Secure flag | Passive | Confirmed | CWE-614, CWE-311 | ✅ |
 | CKI-002 | Cookie missing HttpOnly flag | Passive | Confirmed | CWE-1004, CWE-79 | ✅ |
 | CKI-003 | Cookie missing/weak SameSite attribute | Passive | Confirmed | CWE-352, CWE-1275 | ✅ |
 | DSC-001 | Directory listing exposed | Passive | Probable | CWE-548, CWE-200 | ✅ |
 | DSC-002 | Verbose error page / stack trace | Passive | Probable | CWE-209, CWE-200 | ✅ |
 | DSC-003 | X-Powered-By / technology disclosure headers | Passive | Confirmed | CWE-200, CWE-16 | ✅ |
+
+HDR-008 does not report `'unsafe-eval'`, or allowed hosts that also serve scripts of others, such
+as public CDNs.
 
 Some of these CWEs are listed under other categories by OWASP: CWE-548 and CWE-1275 under
 A01, and CWE-209 under A10. The checks are mapped to A02 because its description names their
@@ -159,7 +163,7 @@ that passive observation rarely triggers.
 | Category | Implemented Checks | Planned | Not Achievable (Black-box) |
 |----------|-------------------|---------|---------------------------|
 | A01 Broken Access Control | 0 | 3 | Many |
-| A02 Security Misconfiguration | 12 | 0 | Few |
+| A02 Security Misconfiguration | 13 | 0 | Few |
 | A03 Software Supply Chain Failures | 0 | 1 | Most |
 | A04 Cryptographic Failures | 6 | 0 | TLS internals |
 | A05 Injection | 0 | 3 | Many |
@@ -168,7 +172,7 @@ that passive observation rarely triggers.
 | A08 Software or Data Integrity Failures | 1 | 0 | Most |
 | A09 Security Logging and Alerting Failures | 0 | 0 | All |
 | A10 Mishandling of Exceptional Conditions | 0 (partial via DSC-002) | 0 | Most |
-| **Total** | **19** | **9** | — |
+| **Total** | **20** | **9** | — |
 
 ---
 

@@ -15,6 +15,7 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   browser that has no network access of its own: what a page requests is sent by the scanner,
   within the scan scope and limits. Needs the optional `browser` extra.
 - JSON reports contain `rendered`. The schema version is now 1.3.
+- `HDR-008`: Content-Security-Policy that does not stop injected scripts.
 
 ---
 

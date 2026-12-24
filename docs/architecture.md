@@ -14,8 +14,8 @@ one direction:
             │         │ HttpResponse                      html_report.py
             ▼         ▼
        crawler.py   checks/ ──► Finding
-            │        headers, cookies, tls,
-            │        disclosure, integrity
+            │        headers, csp, cookies,
+            │        tls, disclosure, integrity
             ▼
       http_client.py ──► page.py  (HTML parsing)
             │    ▲
@@ -111,7 +111,7 @@ discovered link, for every redirect, and for every resolved IP address.
 
    ```python
    class MissingExampleHeaderCheck(BaseCheck):
-       check_id = "HDR-008"
+       check_id = "HDR-009"
        name = "Missing Example-Header"
        description = "Checks whether HTML responses include Example-Header."
        owasp = OWASP_A02
