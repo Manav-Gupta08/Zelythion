@@ -358,6 +358,28 @@ class TestLogin:
         assert _scan(site, auth_headers=self.HEADERS).status == ScanStatus.login_failed
         assert _scan(site).status == ScanStatus.complete
 
+    def test_script_that_leaves_the_login_page_does_not_hide_the_failure(self) -> None:
+        login = _script('history.replaceState(null, "", "/welcome");')
+        redirect = httpx.Response(302, headers={"location": "/login"})
+        site = _Site({"/": redirect, "/login": login, "/welcome": "x"})
+        assert _scan(site, auth_headers=self.HEADERS).status == ScanStatus.login_failed
+
+    def test_start_page_that_cannot_be_checked_again_is_reported(self) -> None:
+        """The start page is loaded once more when another page asks for a login."""
+
+        class Changing(_Site):
+            def __call__(self, request: httpx.Request) -> httpx.Response:
+                response = super().__call__(request)
+                if request.url.path == "/login":
+                    self.pages["/"] = _script('location = "about:blank";')
+                return response
+
+        redirect = httpx.Response(302, headers={"location": "/login"})
+        site = Changing({"/": '<a href="/private">x</a>', "/private": redirect, "/login": "x"})
+        result = _scan(site, auth_headers=self.HEADERS)
+        assert site.paths.count("/") == 2
+        assert any("replaced the page with about:blank" in error for error in result.errors)
+
 
 class TestRenderer:
     def test_missing_browser_fails_the_scan_with_a_hint(

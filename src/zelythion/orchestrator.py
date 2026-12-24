@@ -228,7 +228,8 @@ class ScanOrchestrator:
             try:
                 response = client.get(target)
                 if renderer:
-                    renderer.render([response])
+                    errors = renderer.render([response])
+                    self._errors.extend(str(error) for error in errors.values())
                 self._login_failed = _asks_for_login(response)
             except ZelythionError as exc:
                 logger.debug("Could not check whether the session is still valid: %s", exc)
@@ -298,8 +299,10 @@ def _asks_for_login(response: HttpResponse) -> bool:
     """Return True if a page was refused for want of a login, or led to one."""
     if response.status_code == 401:
         return True
-    requested_url = (response.redirect_chain or [response.url])[0]
-    return is_login_url(response.rendered_url or response.url) and not is_login_url(requested_url)
+    if is_login_url((response.redirect_chain or [response.url])[0]):
+        return False  # The login page itself was requested.
+    # A login page can have scripts that lead elsewhere, so both URLs count.
+    return is_login_url(response.url) or is_login_url(response.rendered_url or "")
 
 
 class _FindingCollector:
