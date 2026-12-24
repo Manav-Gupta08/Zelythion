@@ -129,6 +129,25 @@ class TestSinglePageApplications:
         assert _scan(site).stats.pages_discovered == 3
         assert site.paths.count("/app.js") > 1
 
+    def test_script_that_failed_is_requested_again(self) -> None:
+        class Flaky(_Site):
+            def __call__(self, request: httpx.Request) -> httpx.Response:
+                response = super().__call__(request)
+                return httpx.Response(503) if self.paths == ["/", "/app.js"] else response
+
+        shell = '<a href="/orders">x</a><div id="root"></div><script src="/app.js"></script>'
+        site = Flaky({**self._site().pages, "/": shell})
+        assert _scan(site).stats.pages_discovered == 3
+
+    def test_app_served_with_status_404(self) -> None:
+        """Static hosts answer every path that only the app knows like this."""
+        site = self._site()
+        site.pages["/"] = '<a href="/deep">x</a>'
+        site.pages["/deep"] = httpx.Response(
+            404, headers={"content-type": "text/html"}, text=str(site.pages["/orders"])
+        )
+        assert _scan(site).stats.pages_discovered == 4
+
     def test_slow_scripts_are_waited_for(self) -> None:
         """A busy page makes no requests either, but it is not finished."""
         busy = "const start = Date.now(); while (Date.now() - start < 900);"
@@ -143,13 +162,16 @@ class TestSinglePageApplications:
                     'const s = document.getElementById("root").attachShadow({mode: "open"});'
                     "s.innerHTML = '<a href=\"/shadow\">x</a>';"
                     'history.pushState(null, "", "/pushed"); setTimeout(() => location = "/went");'
+                    'const n = document.createElement("link"); n.rel = "next"; n.href = "/next";'
+                    "document.head.append(n);"
                 ),
+                "/next": "n",
                 "/shadow": "a",
                 "/pushed": "b",
                 "/went": "c",
             }
         )
-        assert _scan(site).stats.pages_discovered == 4
+        assert _scan(site).stats.pages_discovered == 5
 
     def test_checks_see_resources_added_by_scripts(self) -> None:
         code = (
@@ -302,6 +324,13 @@ class TestHostilePages:
         result = _scan(site, timeout=1)
         assert result.stats.pages_discovered == 2
         assert result.errors == []
+
+    @pytest.mark.parametrize("code", ['location = "about:blank";', "history.back();"])
+    def test_page_that_removes_itself_is_reported(self, code: str) -> None:
+        site = _Site({"/": '<a href="/served">x</a>' + _script(code), "/served": "x"})
+        result = _scan(site)
+        assert result.stats.pages_discovered == 2
+        assert "replaced the page with about:blank" in result.errors[0]
 
     def test_reload_loop_and_dialogs(self) -> None:
         site = _Site({"/": _script('alert(1); confirm("x"); location.reload();')})

@@ -55,6 +55,9 @@ RenderCallback = Callable[[Sequence[HttpResponse]], Mapping[str, ZelythionError]
 
 ErrorCallback = Callable[[str, ZelythionError], None]
 
+# Static hosts often answer unknown paths with the start page of an app and status 404.
+_RENDERED_STATUSES = frozenset({200, 404})
+
 
 # ---------------------------------------------------------------------------
 # URL helpers
@@ -267,7 +270,9 @@ class CrawlIterator:
 
     def _render_all(self, pages: list[HttpResponse]) -> None:
         """Render the HTML pages. Those that fail keep the HTML from the server."""
-        pages = [page for page in pages if page.status_code == 200 and page.is_html()]
+        pages = [
+            page for page in pages if page.status_code in _RENDERED_STATUSES and page.is_html()
+        ]
         if self._render is None or not pages:
             return
         for url, error in self._render(pages).items():

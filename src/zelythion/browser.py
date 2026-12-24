@@ -101,7 +101,7 @@ _LAUNCH_SECONDS = 60.0
 _STARTUP_SECONDS = 200.0
 
 # Playwright's locators also find links inside open shadow roots.
-_LINK_SELECTOR = "a[href], area[href]"
+_LINK_SELECTOR = "a[href], area[href], link[rel=canonical], link[rel=next], link[rel=prev]"
 _READ_LINKS = "(elements, limit) => elements.slice(0, limit).map(element => element.href)"
 
 
@@ -328,6 +328,9 @@ class BrowserRenderer:
 
         rendered = parse_html(await page.content())
         links = await page.locator(_LINK_SELECTOR).evaluate_all(_READ_LINKS, _MAX_LINKS_PER_PAGE)
+        if not page.url.startswith(("http://", "https://")):
+            raise RenderError(f"a script replaced the page with {page.url[:100]}")
+
         # The browser has resolved these URLs. Where the page tried to go counts too.
         candidates = [*links, *visit.navigations, page.url]
         rendered.links = [
@@ -413,7 +416,10 @@ class BrowserRenderer:
 
     async def _fetch_script(self, url: str, headers: dict[str, str]) -> HttpResponse | None:
         script = await self._loop.run_in_executor(self._pool, self._get, url, headers)
-        self._script_bytes += len(script.body) if script else 0
+        if script is None or script.status_code >= 500:
+            self._scripts.pop(url, None)  # May work when the next page asks for it.
+            return script
+        self._script_bytes += len(script.body)
         if self._script_bytes > _MAX_CACHED_SCRIPT_BYTES:
             self._scripts.clear()
             self._script_bytes = 0
