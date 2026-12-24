@@ -9,6 +9,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] — 2026-12-24
+
 ### Added
 
 - Scanning of pages that are built with JavaScript, with `--render`. Scripts run in a headless
@@ -170,5 +174,6 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Typer CLI entry point with `scan` and `checks list` subcommands.
 - Initial unit tests and documentation.
 
-[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Manav-Gupta08/zelythion/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Manav-Gupta08/zelythion/releases/tag/v0.2.0
