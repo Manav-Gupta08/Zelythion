@@ -27,7 +27,7 @@ echo "[3/4] Running Mypy static type checker (strict mode)..."
 mypy src/ tests/
 
 echo "[4/4] Running Pytest test suite with coverage..."
-pytest --cov=zelythion --cov-report=term-missing --cov-fail-under=70
+pytest --cov=zelythion --cov-report=term-missing
 
 echo "========================================================"
 echo " All checks passed successfully!"

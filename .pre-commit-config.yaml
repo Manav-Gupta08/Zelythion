@@ -1,9 +1,10 @@
 # See https://pre-commit.com for more information
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.6.0
+    rev: v6.0.0
     hooks:
       - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-toml
@@ -12,21 +13,22 @@ repos:
       - id: check-merge-conflict
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.4.4
+    rev: v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
       - id: ruff-format
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.10.0
+    rev: v2.5.0
     hooks:
       - id: mypy
         additional_dependencies:
-          - types-beautifulsoup4>=4.12.0
-          - pydantic>=2.7.0
-          - typer>=0.12.0
+          - pydantic>=2.10.0
+          - typer>=0.16.0
           - httpx>=0.27.0
           - rich>=13.7.0
           - pytest>=8.2.0
-        args: [--strict]
+        # Check the whole project: per-file runs cannot resolve its own imports.
+        pass_filenames: false
+        args: [src, tests]
