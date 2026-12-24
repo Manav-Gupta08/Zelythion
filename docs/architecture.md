@@ -99,6 +99,11 @@ discovered link, for every redirect, and for every resolved IP address.
 - URL, header, and text fields redact secrets when the model is constructed, so a
   check cannot forget to do it.
 
+### settings.py
+- `load_settings`: reads a TOML file whose keys are option names. The values become the
+  defaults of the options, and have the same limits.
+- Refuses credentials and the options that confirm authorization or lower a protection.
+
 ### baseline.py
 - `Baseline`: reads the JSON report of an earlier scan and adds a comparison to a
   `ScanResult`. In doubt, a finding counts as new.

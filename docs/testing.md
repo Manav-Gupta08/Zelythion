@@ -30,6 +30,7 @@ tests/
 │   ├── test_page.py                # HTML parsing
 │   ├── test_crawler.py             # Link discovery, budgets, ordering, concurrency
 │   ├── test_baseline.py            # Comparison with an earlier scan
+│   ├── test_settings.py            # Settings files
 │   ├── test_sarif_report.py        # SARIF reports
 │   ├── test_checks.py              # Header and cookie checks
 │   ├── test_csp.py                 # Quality of the Content-Security-Policy

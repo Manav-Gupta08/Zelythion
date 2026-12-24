@@ -174,6 +174,31 @@ zelythion scan https://authorized-target.example --render
 zelythion scan https://authorized-target.example --baseline baseline.json --output report.json
 ```
 
+### Settings Files
+
+Options that you use for every scan can be kept in a TOML file. Its keys are the long names of the
+options:
+
+```toml
+# zelythion.toml
+max-pages = 100
+rate = 2
+exclude = ["/admin", "/reports/*"]
+auth-header = ["@login.txt"]
+output = "report.html"
+```
+
+```bash
+zelythion scan https://authorized-target.example --config zelythion.toml
+```
+
+- Options on the command line win over the file. For repeatable options, they replace the list. Use
+  `--no-render` and `--no-verbose` to turn those off for one scan.
+- Relative paths start from the directory in which you run the command, as they do for options.
+- `--yes`, `--lab-mode`, and `--insecure` are only accepted on the command line, because they
+  confirm authorization or lower a protection. Credentials have to be in a file of their own.
+- The file is only read if you name it with `--config`.
+
 ### Comparing With an Earlier Scan
 
 With `--baseline`, the report marks each finding as new or known. Only new findings affect the exit
@@ -202,6 +227,7 @@ Arguments:
   URL                            Target URL (must be an authorized target)
 
 Options:
+  -c, --config  FILE             TOML file with settings, named like these options
   -p, --profile [passive|active] Scan profile                       (default: passive)
   -f, --format  [text|json|html|sarif]
                                  Report format     (default: from --output, else text)
@@ -266,6 +292,7 @@ src/zelythion/
 ├── browser.py            # Runs the scripts of pages in a headless browser (optional)
 ├── page.py               # HTML parsing
 ├── baseline.py           # Comparison with an earlier scan
+├── settings.py           # Settings files
 ├── models.py             # Finding, Evidence, ScanResult, and enumerations
 ├── errors.py             # Exception hierarchy
 ├── checks/

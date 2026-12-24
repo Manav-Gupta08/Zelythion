@@ -38,6 +38,7 @@ from zelythion.models import ScanResult, ScanStatus, Severity
 from zelythion.orchestrator import ScanOrchestrator
 from zelythion.reporting import generate_html_report, generate_json_report, generate_sarif_report
 from zelythion.scope import ScopeError, ScopeValidator
+from zelythion.settings import load_settings
 
 app = typer.Typer(
     name="zelythion",
@@ -106,12 +107,47 @@ def _version_callback(value: bool) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _is_from_command_line(context: typer.Context, name: str) -> bool:
+    source = context.get_parameter_source(name)
+    return source is not None and source.name == "COMMANDLINE"
+
+
+def _config_callback(context: typer.Context, path: Path | None) -> Path | None:
+    """Use the values of a settings file as defaults of the other options."""
+    if path is not None:
+        try:
+            options = {
+                option.removeprefix("--"): str(parameter.name)
+                for parameter in context.command.params
+                for option in parameter.opts
+                if option.startswith("--")
+            }
+            context.default_map = load_settings(path, scan, options)
+        except OSError as exc:
+            _fail(f"Cannot read the settings: {exc}")
+        except ValueError as exc:
+            _fail(str(exc))
+    return path
+
+
 @app.command("scan")
 def scan(
+    context: typer.Context,
     target: Annotated[
         str,
         typer.Argument(help="Target URL to scan (must be an authorized target)."),
     ],
+    _config_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            "-c",
+            help="TOML file with settings, named like these options. Options win over it.",
+            callback=_config_callback,
+            is_eager=True,
+            show_default=False,
+        ),
+    ] = None,
     profile: Annotated[
         ScanProfile,
         typer.Option(
@@ -195,7 +231,7 @@ def scan(
     render: Annotated[
         bool,
         typer.Option(
-            "--render",
+            "--render/--no-render",
             help="Run the scripts of each page in a headless browser, for sites built with "
             "JavaScript. Needs Playwright.",
         ),
@@ -216,7 +252,9 @@ def scan(
     ] = False,
     verbose: Annotated[
         bool,
-        typer.Option("--verbose", "-v", help="Show scan settings and progress details."),
+        typer.Option(
+            "--verbose/--no-verbose", "-v", help="Show scan settings and progress details."
+        ),
     ] = False,
     yes: Annotated[
         bool,
@@ -228,6 +266,13 @@ def scan(
 
     # Everything that can be rejected is checked before the scan starts, so that
     # a typo in --output does not cost the user a finished scan.
+    if (
+        output
+        and output.suffix.lower() in _FORMAT_BY_SUFFIX
+        and _is_from_command_line(context, "output")
+        and not _is_from_command_line(context, "output_format")
+    ):
+        output_format = None  # The extension wins over a format in a settings file.
     if output_format is None:
         suffix = output.suffix.lower() if output else ""
         output_format = _FORMAT_BY_SUFFIX.get(suffix, OutputFormat.text)

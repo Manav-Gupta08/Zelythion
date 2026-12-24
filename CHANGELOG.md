@@ -11,6 +11,8 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Settings files, with `--config`. They do not accept credentials, or the options that confirm
+  authorization or lower a protection.
 - SARIF reports, with `--format sarif` or an output file that ends in `.sarif`, for GitHub code
   scanning and similar services.
 - `--baseline` compares a scan with the JSON report of an earlier one. Reports mark findings as new
