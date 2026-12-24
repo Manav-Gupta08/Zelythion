@@ -201,8 +201,9 @@ links and resources that its scripts add are scanned too.
   says how many requests were blocked or failed.
 - The scanner does not click or type. Views that differ only after a `#` in the URL count as one
   page.
-- `--auth-header` works as usual, but logins that a site keeps in the browser's local storage are
-  not supported.
+- `--auth-header` works as usual, but scripts cannot see the login. Sites that keep it in the
+  browser's local storage, check it in `document.cookie`, or send it in headers of their own are
+  not supported, and may be reported as a failed login.
 - A page that is still loading after `--timeout` seconds is scanned as it is, and the report says
   so. Time spent waiting for the rate limit does not count.
 
@@ -230,7 +231,8 @@ Options:
   --max-pages   INTEGER          Maximum pages to crawl (1-500)     (default: 50)
   --max-requests INTEGER         Maximum HTTP requests, including redirects (1-2000)
                                  (default: 200, or twice --max-pages if higher;
-                                 with --render 500, or ten times --max-pages)
+                                 with --render 500, or ten times --max-pages,
+                                 up to 2000)
   --max-duration FLOAT           Maximum scan time in seconds       (default: 300)
   --rate        FLOAT            Maximum requests per second        (default: 5)
   --auth-header HEADER           Header of a logged-in session, or @FILE to read it from a

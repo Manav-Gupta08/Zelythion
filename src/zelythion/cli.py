@@ -147,7 +147,7 @@ def scan(
         typer.Option(
             "--max-requests",
             help="Maximum HTTP requests, including redirects. [default: 200, or 2x --max-pages; "
-            "with --render 500, or 10x --max-pages]",
+            "with --render 500, or 10x --max-pages up to 2000]",
             min=1,
             max=2000,
             show_default=False,

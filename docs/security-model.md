@@ -90,7 +90,7 @@ blocked.
 |---------|------------|---------|-------|
 | `max_depth` | `--depth` | 2 | 0 to 10 |
 | `max_pages` | `--max-pages` | 50 | 1 to 500 |
-| `max_requests` | `--max-requests` | 200, or twice `--max-pages` if higher. With `--render` 500, or ten times `--max-pages` | 1 to 2000 |
+| `max_requests` | `--max-requests` | 200, or twice `--max-pages` if higher. With `--render` 500, or ten times `--max-pages`, up to 2000 | 1 to 2000 |
 | `max_scan_duration` | `--max-duration` | 300 s | 10 to 3600 s |
 | `requests_per_second` | `--rate` | 5 | 0.1 to 50 |
 | `timeout` | `--timeout` | 10 s | 1 to 120 s |
@@ -151,7 +151,7 @@ target is ever executed.
 | Network | The browser has no network access. Its proxy is a local port that refuses connections, WebRTC may not bypass it, and hostnames are not resolved |
 | Requests of pages | Intercepted and sent by the scanner's HTTP client, so scope, address checks, redirects, rate, and budget apply |
 | Allowed requests | `GET` requests for scripts and data. Forms, beacons, frames, new windows, images, and downloads are blocked |
-| Login | Added by the HTTP client. Scripts cannot read the supplied headers or replace them |
+| Login | Added by the HTTP client. Scripts cannot read the supplied headers or replace them. If the target repeats a value in its pages, the limits described in section 8 apply |
 | Time | A page gets `timeout` seconds, not counting the time that requests wait for the rate limit. If a script blocks it, the page is closed, or the browser is restarted |
 | Requests per page | At most 100 |
 | Isolation | Each page gets a new browser profile, which is deleted afterwards. The browser's sandbox is always on |

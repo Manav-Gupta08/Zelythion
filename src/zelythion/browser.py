@@ -17,6 +17,9 @@ ask for. Two layers keep every request under the scanner's control:
 Each page gets a fresh browser context and a time limit. The browser's own sandbox
 stays enabled.
 
+Known limit: a script that was redirected runs under the URL that the page asked
+for, so a module that was redirected cannot import others by relative URLs.
+
 Playwright is an optional dependency, see INSTALL_HINT.
 """
 

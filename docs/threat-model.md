@@ -229,7 +229,8 @@ scan, or exploit a browser vulnerability.
   scope, address checks, and limits as its own, and only if they are `GET` requests. Tests check
   that WebSocket, WebRTC, preconnect, and worker traffic cannot get out.
 - The browser cannot resolve hostnames, so scripts cannot send data in DNS lookups.
-- The login is added outside the browser, so scripts never see it.
+- The login is added outside the browser, so scripts do not see it, unless the target repeats it in
+  a form that is not recognised (T-08).
 - Each page has a time limit, a request limit, and a browser profile of its own.
 - The browser's sandbox is always on. If it is not available, the scan fails.
 

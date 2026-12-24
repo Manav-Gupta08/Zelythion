@@ -5,7 +5,8 @@ Performs bounded, breadth-first crawling of HTML pages within the authorized
 scan scope. The crawler is entirely passive:
 
 - It only follows links it discovers in HTML responses.
-- It never submits forms, executes JavaScript, or sends POST requests.
+- It never submits forms or sends POST requests.
+- It runs the scripts of pages only if it is given a renderer, see browser.py.
 - It never follows links outside the authorized scope.
 - It enforces the depth, page, and request limits from ScanConfig.
 
