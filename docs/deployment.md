@@ -154,7 +154,8 @@ To fail only on new problems, commit a JSON report as the baseline:
       --yes --baseline security/baseline.json --output zelythion-report.json
 ```
 
-A report lists the weaknesses of the target, so commit one only to a private repository.
+A report lists the weaknesses of the target, so commit one only to a private repository. The new
+report must have another name than the baseline.
 
 ### GitHub Code Scanning
 
@@ -165,6 +166,7 @@ repositories, and for private ones with GitHub Code Security.
 permissions:
   contents: read
   security-events: write
+  actions: read  # Only needed in private repositories.
 
 steps:
   # ... check out the repository and install Zelythion ...
@@ -176,7 +178,10 @@ steps:
   - name: Check that the scan was complete
     id: complete
     if: always()  # Findings make the previous step fail.
-    run: jq -e '.runs[0].invocations[0].executionSuccessful' zelythion.sarif
+    run: |
+      jq -e '.runs[0].invocations[0]
+        | .executionSuccessful and all(.toolExecutionNotifications[]; .level == "note")' \
+        zelythion.sarif
 
   - name: Upload findings
     if: always() && steps.complete.outcome == 'success'
@@ -187,8 +192,10 @@ steps:
 
 - Locations are URLs without the scheme, such as `staging.authorized-target.example/login`,
   because GitHub expects paths. They do not lead to files in the repository.
-- GitHub closes alerts that a new report does not contain. Do not upload the report of a scan that
-  stopped early: its `executionSuccessful` is `false`.
+- GitHub closes alerts that a new report does not contain, also if a page only failed to load. The
+  workflow therefore uploads a report only if the scan ran to its end, every page loaded, and no
+  page was beyond a limit. If it never uploads, the notifications in the report say why. Raise
+  `--max-pages` and `--max-requests` for large sites.
 
 ### Exit Codes for CI/CD Gates
 Zelythion produces deterministic exit codes to allow pipeline gating:

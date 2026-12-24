@@ -22,6 +22,7 @@ from zelythion.models import (
 from zelythion.reporting import generate_sarif_report
 
 TARGET = "https://example.com/"
+A = f"{TARGET}a"
 
 
 def _finding(url: str = TARGET, **fields: object) -> Finding:
@@ -68,6 +69,7 @@ class TestLocations:
             ("https://example.com/a/b?q=1", "example.com/a/b"),
             ("http://localhost:3000/a", "localhost%3A3000/a"),
             ("http://[::1]:80/a", "%5B%3A%3A1%5D%3A80/a"),
+            ("https://example.com/a%zz%20", "example.com/a%25zz%20"),
             ("https://example.com/a b/é", "example.com/a%20b/%C3%A9"),
         ],
     )
@@ -90,8 +92,14 @@ class TestFingerprints:
 
     def test_stable_while_the_problem_is_the_same(self) -> None:
         evidence = Evidence(summary="Other.", observed_value="other")
-        changed = _finding(f"{TARGET}b", evidence=evidence, severity=Severity.high)
+        changed = _finding(
+            additional_urls=[f"{TARGET}b"], evidence=evidence, severity=Severity.high
+        )
         assert self._prints(_finding()) == self._prints(changed)
+
+    def test_new_page_does_not_take_over_an_alert(self) -> None:
+        (before,) = self._prints(_finding(f"{TARGET}b"))
+        assert self._prints(_finding(f"{TARGET}a"), _finding(f"{TARGET}b"))[1] == before
 
     def test_different_for_different_problems(self) -> None:
         findings = [
@@ -100,6 +108,7 @@ class TestFingerprints:
             _finding(check_id="HDR-002"),
             _finding(affected_component="Other"),
             _finding("https://example.com:8443/"),
+            _finding(f"{TARGET}b"),
         ]
         assert len(set(self._prints(*findings))) == len(findings)
 
@@ -146,7 +155,7 @@ class TestContent:
             "external/cwe/cwe-079",
             "OWASP-A02-2025",
         ]
-        assert rules[1]["help"]["text"] == "Add it.\n\nhttps://r.example"
+        assert rules[1]["help"]["text"].endswith("\n\nhttps://r.example")
 
     def test_rule_is_not_named_after_one_finding(self) -> None:
         run = _run(
@@ -157,8 +166,10 @@ class TestContent:
 
     def test_text_from_the_target_cannot_make_links(self) -> None:
         evidence = Evidence(summary="s", observed_value="[click](https://evil.example)")
-        text = _run(_finding(evidence=evidence))["results"][0]["message"]["text"]
-        assert "\\[click\\](" in text
+        link = "[click](https://evil.example)"
+        finding = _finding(evidence=evidence, remediation=link, false_positive_notes=link)
+        report = json.dumps(_run(finding, errors=[link], coverage_limitations=[link]))
+        assert report.count("click") == report.count("\\\\[click\\\\](") == 5
 
     def test_secrets_in_urls_redacted(self) -> None:
         run = _run(_finding(f"{TARGET}?token=planted-value"))
@@ -177,6 +188,11 @@ class TestContent:
         texts = [n["message"]["text"] for n in invocation["toolExecutionNotifications"]]
         assert texts[0] == "e"
         assert "timed_out" in texts[1]
+
+    def test_notifications_tell_gaps_from_general_limits(self) -> None:
+        (invocation,) = _run(urls_not_visited=3, coverage_limitations=["l"])["invocations"]
+        levels = [n["level"] for n in invocation["toolExecutionNotifications"]]
+        assert levels == ["warning", "note"]
 
     def test_baseline_state(self) -> None:
         known, new = _finding(), _finding(check_id="HDR-002")

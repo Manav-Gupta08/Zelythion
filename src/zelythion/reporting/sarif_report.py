@@ -8,7 +8,8 @@ GitHub's read. It was made for source files, so web pages need some translation:
   GitHub expects relative paths and rejects URIs with a scheme other than the
   repository's. The message contains the full URL.
 - Services track a finding by its fingerprint. It covers the check, the component, and
-  the site, but no observed values, because those change without the problem changing.
+  the first affected page, but no observed values, because those change without the
+  problem changing. An alert that was dismissed must not cover another page.
 - GitHub ranks by a score of the rule, not of the result. A rule gets the score of its
   most severe finding.
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.parse
 from collections import Counter
 from typing import Any
@@ -61,6 +63,8 @@ _MAX_LOCATIONS = 10
 
 # Required by GitHub. Pages have no lines, so every finding is at the start.
 _REGION = {"startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 1}
+
+_STRAY_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -119,7 +123,7 @@ def _rule(finding: Finding) -> dict[str, Any]:
     help_text = "\n\n".join(
         part
         for part in (
-            finding.remediation,
+            check.description if check else finding.description,
             finding.false_positive_notes and f"False positives: {finding.false_positive_notes}",
             "\n".join(finding.references),
         )
@@ -129,7 +133,7 @@ def _rule(finding: Finding) -> dict[str, Any]:
         "id": finding.check_id,
         "shortDescription": {"text": check.name if check else finding.title},
         "fullDescription": {"text": (check.description if check else finding.description)[:1024]},
-        "help": {"text": help_text},
+        "help": {"text": _plain(help_text)},
         "defaultConfiguration": {"level": _LEVELS[finding.severity]},
         "properties": properties,
     }
@@ -145,6 +149,7 @@ def _result(finding: Finding, scan: ScanResult) -> dict[str, Any]:
         text += f"\nComponent: {finding.affected_component}"
     if finding.evidence.observed_value:
         text += f"\nObserved: {finding.evidence.observed_value}"
+    text += f"\n\nRemediation: {finding.remediation}"
     result: dict[str, Any] = {
         "ruleId": finding.check_id,
         "level": _LEVELS[finding.severity],
@@ -160,14 +165,20 @@ def _result(finding: Finding, scan: ScanResult) -> dict[str, Any]:
 
 
 def _invocation(result: ScanResult) -> dict[str, Any]:
-    notifications = [{"level": "warning", "message": {"text": text}} for text in result.errors]
+    messages = [("warning", text) for text in result.errors]
+    if result.urls_not_visited:
+        text = f"{result.urls_not_visited} URL(s) exceeded a limit and were not scanned."
+        messages.append(("warning", text))
     if result.status != ScanStatus.complete:
         text = f"The scan is incomplete ({result.status.value}), so findings may be missing."
-        notifications.append({"level": "error", "message": {"text": text}})
+        messages.append(("error", text))
+    messages += [("note", text) for text in result.coverage_limitations]
     invocation: dict[str, Any] = {
         "executionSuccessful": result.status == ScanStatus.complete,
         "startTimeUtc": result.started_at.strftime(_TIME_FORMAT),
-        "toolExecutionNotifications": notifications,
+        "toolExecutionNotifications": [
+            {"level": level, "message": {"text": _plain(text)}} for level, text in messages
+        ],
     }
     if result.completed_at:
         invocation["endTimeUtc"] = result.completed_at.strftime(_TIME_FORMAT)
@@ -175,7 +186,7 @@ def _invocation(result: ScanResult) -> dict[str, Any]:
 
 
 def _fingerprint(finding: Finding) -> str:
-    identity = (finding.check_id, finding.affected_component or "", _site(finding.affected_url))
+    identity = (finding.check_id, finding.affected_component or "", _path(finding.affected_url))
     return hashlib.sha256("\0".join(identity).encode()).hexdigest()[:16]
 
 
@@ -187,6 +198,7 @@ def _site(url: str) -> str:
 def _path(url: str) -> str:
     """Return a URL as a relative path that starts with the host."""
     path = urllib.parse.quote(urllib.parse.urlsplit(url).path or "/", safe="/%:@!$&'()*+,;=~")
+    path = _STRAY_PERCENT_RE.sub("%25", path)
     return f"{_site(url)}{path}"
 
 
