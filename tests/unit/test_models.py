@@ -272,3 +272,11 @@ class TestScanStatus:
     def test_severity_rank_orders_most_severe_first(self) -> None:
         assert sorted(Severity, key=lambda s: s.rank)[0] == Severity.critical
         assert Severity.high.rank < Severity.info.rank
+
+
+@pytest.mark.parametrize("field", ["observed_value", "expected_value", "summary"])
+def test_every_evidence_text_is_cleaned(field: str) -> None:
+    text = "\x1b[31mtoken=planted-value; x"
+    evidence = Evidence.model_validate({"summary": "s"} | {field: text})
+    assert "\x1b" not in getattr(evidence, field)
+    assert "planted-value" not in getattr(evidence, field)

@@ -21,6 +21,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - JSON reports contain `baseline`, and `is_new` and `new_urls` for each finding. The schema version
   is now 1.4.
 
+### Fixed
+
+- Cookie names are cleaned of secrets and control characters in the expected value of a finding too.
+
 ---
 
 ## [0.3.0] — 2026-12-24

@@ -224,7 +224,7 @@ class Evidence(BaseModel):
             "The specific observed value that triggered this finding (e.g., a header value)."
         ),
     )
-    expected_value: str | None = Field(
+    expected_value: Annotated[str | None, _safe_text(1024)] = Field(
         default=None,
         max_length=1024,
         description="What a safe value or configuration would look like.",
@@ -345,7 +345,7 @@ class Finding(BaseModel):
     scanner_version: str = Field(
         description="Version of Zelythion that produced this finding.",
     )
-    false_positive_notes: str | None = Field(
+    false_positive_notes: Annotated[str | None, _safe_text(4000)] = Field(
         default=None,
         description="Notes on known false-positive conditions for this check.",
     )
