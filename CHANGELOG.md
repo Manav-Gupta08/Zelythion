@@ -23,6 +23,9 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `DSC-002` recognises stack traces of Go, Ruby, .NET, Kotlin, Scala, TypeScript, and newer Java
+  versions, errors of Laravel and PostgreSQL, Java stack traces in JSON, and `application/problem+json`
+  responses.
 - `DSC-001` recognises the directory listings of Python, Tomcat, Jetty, Express, and IIS.
 - Cookie names are cleaned of secrets and control characters in the expected value of a finding too.
 

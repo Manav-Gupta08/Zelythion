@@ -179,6 +179,47 @@ class TestVerboseErrorDisclosureCheck:
         findings = self.check.run(resp)
         assert len(findings) == 1
 
+    @pytest.mark.parametrize(
+        ("body", "observed"),
+        [
+            ("\tat java.base/java.lang.Thread.run(Thread.java:829)", None),
+            ("\tat com.acme.AppKt.main(App.kt:12)", None),
+            ("<pre>Error: x<br> &nbsp;at /app/index.js:3:9</pre>", "at /app/index.js:3:9"),
+            ("    at file:///app/index.mjs:3:9", None),
+            ("    at run (/app/src/a.ts:3:9)", None),
+            ("goroutine 18 [running]:\nmain.f(0xc0)\n\t/app/main.go:12 +0x1d", "/app/main.go:12"),
+            ("/app/a.rb:12:in `run': boom (RuntimeError)", "/app/a.rb:12:in "),
+            ("/app/a.rb:12:in &#39;Integer#/&#39;: divided by 0", "/app/a.rb:12:in "),
+            ("   at Acme.Home.Index(Int32 id) in /src/Home.cs:line 12", None),
+            ('{"exception":"X","file":"\\/var\\/www\\/A.php","line":12}', None),
+            ('ERROR: syntax error at or near "x"', None),
+        ],
+    )
+    def test_fires_on_other_platforms(self, body: str, observed: str | None) -> None:
+        (finding,) = self.check.run(_make_response(status=500, body=body.encode()))
+        value = finding.evidence.observed_value
+        assert value == observed if observed else value and value in body
+
+    def test_fires_on_problem_details(self) -> None:
+        resp = _make_response(
+            status=500,
+            headers={"content-type": "application/problem+json"},
+            body=b'{"trace": "X\\n\\tat com.acme.A.b(A.java:3)"}',
+        )
+        assert len(self.check.run(resp)) == 1
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Open at /menu 10:30:00, at home.js",
+            "See main.go:12 and app.rb:12 in the repository",
+            '{"file": "a.php", "size": 12}',
+            "Meet at Joe's (upstairs) in line 12",
+        ],
+    )
+    def test_no_finding_on_similar_text(self, body: str) -> None:
+        assert self.check.run(_make_response(body=body.encode())) == []
+
     def test_no_finding_on_generic_500(self) -> None:
         body = (
             b"<html><body><h1>500 Internal Server Error</h1>"

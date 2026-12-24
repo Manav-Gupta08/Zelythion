@@ -60,14 +60,20 @@ _DIR_LISTING_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 # Patterns that suggest a verbose error or stack trace is exposed. Repetition is
-# bounded throughout, so that matching time stays linear in the body size.
+# bounded throughout, so that matching time stays linear in the body size. Matches
+# leave out what differs on every request, since baselines compare them.
 _ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Python
     re.compile(r"Traceback \(most recent call last\)", re.IGNORECASE),
-    # Java
-    re.compile(r"\bat (?:[\w$]{1,100}\.){1,20}[\w$<>]{1,100}\(\w{1,100}\.java:\d+\)"),
-    # Node.js
-    re.compile(r"\bat [^\n()]{1,200} \([^\n()]{1,300}\.[cm]?js:\d+:\d+\)"),
+    # Java, Kotlin, Scala, and Groovy, also after an escaped tab in JSON
+    re.compile(r"(?:\b|(?<=\\t))at [^\s()]{1,400}\([\w$]{1,100}\.(?:java|kt|scala|groovy):\d+\)"),
+    # Node.js, with and without a function name
+    re.compile(r"\bat [^\n()]{1,200} \([^\n()]{1,300}\.[cm]?[jt]s:\d+:\d+\)"),
+    re.compile(r"\bat (?:file://)?(?:/|[A-Za-z]:\\)[^\s()]{1,300}\.[cm]?[jt]s:\d+:\d+"),
+    # Go
+    re.compile(r"(?<![\w./-])[\w./-]{1,300}\.go:\d+(?= \+0x[0-9a-f])"),
+    # Ruby
+    re.compile(r"(?<![\w./-])[\w./-]{1,300}\.rb:\d+:in (?=[`']|&#39;|&#x27;)"),
     # PHP
     re.compile(
         r"(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:"
@@ -75,6 +81,8 @@ _ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"Fatal error(?:</b>)?:\s{1,10}Uncaught", re.IGNORECASE),
+    # Laravel, in JSON
+    re.compile(r'"file":\s?"[^"\n]{1,300}\.php",\s{0,20}"line":\s?\d+'),
     # Django debug page
     re.compile(r"Django Version:", re.IGNORECASE),
     re.compile(r"Exception Type:", re.IGNORECASE),
@@ -83,15 +91,17 @@ _ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
     # ASP.NET
     re.compile(r"Server Error in '[^'\n]{0,200}' Application", re.IGNORECASE),
     re.compile(r"Stack Trace:", re.IGNORECASE),
+    re.compile(r"\bat [^\n()]{1,300}\([^\n()]{0,300}\) in [^\n]{1,300}?:line \d+"),
     # Database errors
     re.compile(
-        r"You have an error in your SQL syntax|Unclosed quotation mark after the character string"
+        r"You have an error in your SQL syntax|syntax error at or near"
+        r"|Unclosed quotation mark after the character string"
         r"|\b(?:mysqli?|pg)_\w{1,40}\(\)|\bORA-\d{5}\b|\bSQLSTATE\[|SQLiteException",
         re.IGNORECASE,
     ),
 )
 
-_ERROR_CONTENT_TYPES = ("text/html", "text/plain", "application/json")
+_ERROR_CONTENT_TYPES = ("text/html", "text/plain", "application/json", "application/problem+json")
 
 # Response headers that disclose server-side technology.
 _DISCLOSURE_HEADERS: tuple[str, ...] = (
