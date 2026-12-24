@@ -4,209 +4,228 @@ Zelythion scan orchestrator.
 The orchestrator coordinates the full scan lifecycle:
   1. Validates the target URL and builds the scope.
   2. Creates a bounded HTTP client.
-  3. Crawls all reachable pages within scope (up to max_pages / max_depth).
+  3. Crawls all reachable pages within scope.
   4. Runs all enabled checks against each page response.
-  5. Aggregates findings into a ScanResult (deduplicating by check+URL).
-  6. Enforces the max_scan_duration deadline.
+  5. For HTTPS targets, checks how the same host answers over plain HTTP.
+  6. Aggregates findings into a ScanResult.
 
 Design decisions:
-- The orchestrator never imports checks directly; it accepts a check registry.
-- Each check exception is caught and recorded as a scan error, not a crash.
-- Findings are deduplicated by (check_id, affected_url) to prevent the same
-  configuration gap from generating hundreds of duplicate findings across
-  many pages.
-- The scan result is always returned, even on partial failure.
-- Crawl statistics are captured from the iterator's summary after the crawl
-  loop completes; the client's request_count is the authoritative request total.
+- An exception inside a check is recorded as a scan error, not a crash.
+- The same issue on many pages is reported once, with every affected URL listed.
+- Network failures, timeouts, and Ctrl+C all still return a ScanResult holding
+  whatever was found up to that point.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+import urllib.parse
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
+import httpx
+
 from zelythion import __version__
-from zelythion.checks.base import BaseCheck
-from zelythion.checks.cookies import ALL_COOKIE_CHECKS
-from zelythion.checks.disclosure import ALL_DISCLOSURE_CHECKS
-from zelythion.checks.headers import ALL_HEADER_CHECKS
-from zelythion.checks.tls import ALL_TLS_CHECKS
-from zelythion.config import ScanConfig
-from zelythion.crawler import CrawlIterator, CrawlSummary, PassiveCrawler
-from zelythion.errors import ZelythionError
-from zelythion.http_client import BoundedHttpClient
+from zelythion.checks import ALL_CHECKS, BaseCheck
+from zelythion.config import ScanConfig, ScanProfile
+from zelythion.crawler import CrawlSummary, PassiveCrawler
+from zelythion.errors import ScopeError, ZelythionError
+from zelythion.http_client import BoundedHttpClient, HttpResponse
 from zelythion.models import Finding, ScanResult, ScanStats
-from zelythion.scope import ScopeValidator
+from zelythion.scope import ScopeValidator, effective_port
 
 logger = logging.getLogger(__name__)
 
-# Default registry — all passive checks enabled.
-DEFAULT_CHECKS: list[BaseCheck] = (
-    ALL_HEADER_CHECKS + ALL_COOKIE_CHECKS + ALL_TLS_CHECKS + ALL_DISCLOSURE_CHECKS
+_LIMITATIONS: tuple[str, ...] = (
+    "JavaScript-rendered content is not evaluated.",
+    "Pages that require authentication are not tested.",
+    "TLS cipher suites and certificate chain quality are not assessed.",
+    "A scan with no findings does not mean the target is secure.",
+)
+
+_ACTIVE_PROFILE_LIMITATION = (
+    "No active checks are implemented yet, so the active profile ran the passive checks only."
 )
 
 
 class ScanOrchestrator:
     """
-    Coordinates a full multi-page scan run.
+    Coordinates a full multi-page scan run. Use one instance per scan.
 
     Usage::
 
         config = ScanConfig(target="https://example.com")
-        orchestrator = ScanOrchestrator(config)
-        result = orchestrator.run()
+        result = ScanOrchestrator(config).run()
+
+    Args:
+        config: Validated scan configuration.
+        checks: Checks to run, or None for all of them.
+        transport: Replaces the network layer, for testing.
     """
 
     def __init__(
         self,
         config: ScanConfig,
-        checks: list[BaseCheck] | None = None,
+        checks: Sequence[BaseCheck] | None = None,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._config = config
-        self._checks = checks if checks is not None else DEFAULT_CHECKS
-        self._validator = ScopeValidator()
+        self._checks = ALL_CHECKS if checks is None else checks
+        self._transport = transport
+
+        self._findings = _FindingCollector()
+        self._errors: list[str] = []
+        self._checks_executed = 0
+        self._checks_failed = 0
+        self._timed_out = False
+        self._cancelled = False
 
     def run(self) -> ScanResult:
         """
         Execute the scan and return a complete ScanResult.
 
-        Never raises — all errors are captured in ScanResult.errors.
+        Target and network problems never raise; they are reported through
+        ScanResult.errors and ScanResult.status.
         """
         started_at = datetime.now(tz=UTC)
-        deadline = time.monotonic() + self._config.max_scan_duration
-        errors: list[str] = []
-        limitations: list[str] = [
-            "JavaScript-rendered content is not evaluated.",
-            "Authenticated endpoints are not tested without credentials.",
-            "A scan with no findings does not mean the target is secure.",
-            "TLS certificate details are observed but not deeply validated "
-            "without a live connection.",
-        ]
+        started = time.monotonic()
+        summary = CrawlSummary()
+        request_count = 0
 
-        # --- Scope setup ---
+        def out_of_time() -> bool:
+            self._timed_out = time.monotonic() - started > self._config.max_scan_duration
+            return self._timed_out
+
         try:
-            target = self._validator.validate_target_url(self._config.target)
-            scope = self._validator.build_scope_from_target(target)
-        except ZelythionError as exc:
-            return ScanResult(
-                scanner_version=__version__,
-                target=self._config.target,
-                scan_profile=self._config.profile.value,
-                started_at=started_at,
-                completed_at=datetime.now(tz=UTC),
-                errors=[f"Target validation failed: {exc}"],
-                coverage_limitations=limitations,
-                stats=ScanStats(),
-            )
-
-        all_findings: list[Finding] = []
-        checks_executed = 0
-        checks_skipped = 0
-        timed_out = False
-
-        def on_crawl_error(url: str, exc: Exception) -> None:
-            errors.append(f"Crawl error on {url!r}: {exc}")
-
-        # Deduplication key: (check_id, normalized_affected_url)
-        seen_findings: set[tuple[str, str]] = set()
-
-        # Capture the iterator so we can read its summary after the loop.
-        crawl_iterator: CrawlIterator | None = None
-
-        with BoundedHttpClient(config=self._config, scope=scope) as client:
-            crawler = PassiveCrawler(
-                config=self._config,
-                scope=scope,
-                client=client,
-                on_error=on_crawl_error,
-            )
-
-            crawl_iterator = crawler.crawl(start_url=target)
-
-            for page in crawl_iterator:
-                # Deadline guard.
-                if time.monotonic() > deadline:
-                    timed_out = True
-                    errors.append(
-                        f"Scan deadline reached after "
-                        f"{crawl_iterator.summary.pages_crawled} page(s); "
-                        "crawl terminated early."
-                    )
-                    break
-
-                logger.info(
-                    "Running %d checks on %s (depth=%d)",
-                    len(self._checks),
-                    page.url,
-                    page.depth,
+            validator = ScopeValidator(lab_mode=self._config.lab_mode)
+            target = validator.validate_target_url(self._config.target)
+        except ScopeError as exc:
+            target = self._config.target
+            self._errors.append(f"Target validation failed: {exc}")
+        else:
+            scope = validator.build_scope_from_target(target)
+            with BoundedHttpClient(self._config, scope, self._transport) as client:
+                crawler = PassiveCrawler(
+                    config=self._config,
+                    scope=scope,
+                    client=client,
+                    on_error=lambda url, exc: self._errors.append(str(exc)),
+                    should_stop=out_of_time,
                 )
-
-                for check in self._checks:
-                    if time.monotonic() > deadline:
-                        timed_out = True
-                        break
-                    try:
-                        page_findings = check.run(page.response)
-                        checks_executed += 1
-                        for f in page_findings:
-                            dedup_key = (f.check_id, f.affected_url)
-                            if dedup_key not in seen_findings:
-                                seen_findings.add(dedup_key)
-                                all_findings.append(f)
-                    except Exception as exc:
-                        checks_skipped += 1
-                        err_msg = f"Check {check.check_id} raised on {page.url!r}: {exc}"
-                        errors.append(err_msg)
-                        logger.exception(err_msg)
-
-            # Capture crawl stats from the iterator after the loop.
-            crawl_summary: CrawlSummary = (
-                crawl_iterator.summary if crawl_iterator is not None else CrawlSummary()
-            )
-            total_requests = client.request_count
-
-        completed_at = datetime.now(tz=UTC)
-        duration = (completed_at - started_at).total_seconds()
+                pages = crawler.crawl(start_url=target)
+                summary = pages.summary
+                try:
+                    for page in pages:
+                        self._run_checks(page.response, self._checks)
+                        if out_of_time():
+                            break
+                    if not self._timed_out:
+                        self._probe_plain_http(client, target)
+                except KeyboardInterrupt:
+                    self._cancelled = True
+                request_count = client.request_count
 
         return ScanResult(
             scanner_version=__version__,
             target=target,
             scan_profile=self._config.profile.value,
             started_at=started_at,
-            completed_at=completed_at,
-            timed_out=timed_out,
-            findings=all_findings,
-            errors=errors,
-            coverage_limitations=limitations,
+            completed_at=datetime.now(tz=UTC),
+            timed_out=self._timed_out,
+            cancelled=self._cancelled,
+            findings=self._findings.results(),
+            errors=self._errors,
+            coverage_limitations=self._limitations(summary),
             stats=ScanStats(
-                total_requests=total_requests,
-                pages_discovered=crawl_summary.pages_crawled,
-                checks_executed=checks_executed,
-                checks_skipped=checks_skipped,
-                duration_seconds=duration,
-                errors=len(errors),
+                total_requests=request_count,
+                pages_discovered=summary.pages_crawled,
+                checks_executed=self._checks_executed,
+                checks_skipped=self._checks_failed,
+                duration_seconds=time.monotonic() - started,
+                errors=len(self._errors),
             ),
         )
 
-    def _timeout_result(
-        self,
-        started_at: datetime,
-        errors: list[str],
-        limitations: list[str],
-    ) -> ScanResult:
-        errors.append(
-            f"Scan exceeded max_scan_duration ({self._config.max_scan_duration}s) "
-            "and was terminated."
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _run_checks(self, response: HttpResponse, checks: Sequence[BaseCheck]) -> None:
+        for check in checks:
+            try:
+                findings = check.run(response)
+            except Exception as exc:
+                self._checks_failed += 1
+                self._errors.append(f"Check {check.check_id} failed on {response.url}: {exc}")
+                logger.exception("Check %s failed", check.check_id)
+                continue
+            self._checks_executed += 1
+            for finding in findings:
+                self._findings.add(finding)
+
+    def _probe_plain_http(self, client: BoundedHttpClient, target: str) -> None:
+        """
+        Check whether an HTTPS site also serves content over plain HTTP.
+
+        A crawl that starts on https:// never sees this, although it is what
+        visitors who type the bare hostname may get.
+        """
+        parsed = urllib.parse.urlparse(target)
+        if parsed.scheme != "https" or effective_port(parsed) != 443:
+            return
+        checks = [check for check in self._checks if check.runs_on_http_probe]
+        if not checks:
+            return
+        try:
+            response = client.get(f"http://{parsed.netloc}/", follow_redirects=False)
+        except ZelythionError as exc:
+            # Nothing listening on port 80 is a perfectly good configuration.
+            logger.debug("Plain HTTP probe got no answer: %s", exc)
+            return
+        self._run_checks(response, checks)
+
+    def _limitations(self, summary: CrawlSummary) -> list[str]:
+        limitations = list(_LIMITATIONS)
+        if self._config.profile == ScanProfile.active:
+            limitations.append(_ACTIVE_PROFILE_LIMITATION)
+        if summary.urls_skipped_budget:
+            budget = (
+                f"max_pages={self._config.max_pages}"
+                if summary.pages_crawled >= self._config.max_pages
+                else f"max_requests={self._config.max_requests}"
+            )
+            limitations.append(
+                f"The crawl stopped at {budget}; "
+                f"{summary.urls_skipped_budget} discovered URL(s) were not scanned."
+            )
+        return limitations
+
+
+class _FindingCollector:
+    """
+    Merges repeated findings.
+
+    Site-wide problems such as a missing header show up on every page. Findings
+    that agree on everything but the URL become one finding listing all URLs.
+    """
+
+    def __init__(self) -> None:
+        self._groups: dict[tuple[str | None, ...], tuple[Finding, dict[str, None]]] = {}
+
+    def add(self, finding: Finding) -> None:
+        key = (
+            finding.check_id,
+            finding.severity,
+            finding.affected_component,
+            finding.evidence.observed_value,
         )
-        return ScanResult(
-            scanner_version=__version__,
-            target=self._config.target,
-            scan_profile=self._config.profile.value,
-            started_at=started_at,
-            completed_at=datetime.now(tz=UTC),
-            timed_out=True,
-            errors=errors,
-            coverage_limitations=limitations,
-            stats=ScanStats(),
-        )
+        _, urls = self._groups.setdefault(key, (finding, {}))
+        urls[finding.affected_url] = None
+
+    def results(self) -> list[Finding]:
+        merged = []
+        for finding, urls in self._groups.values():
+            others = [url for url in urls if url != finding.affected_url]
+            merged.append(finding.model_copy(update={"additional_urls": others}))
+        return merged
