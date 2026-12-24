@@ -90,6 +90,41 @@ class TestNewAndKnown:
         assert result.baseline.new_urls.get(new.id) == new_urls
         assert result.is_new(new) == (new_urls is not None)
 
+    @pytest.mark.parametrize(
+        ("check_id", "severity", "https_page", "is_new"),
+        [
+            ("TLS-001", Severity.high, None, False),
+            ("TLS-003", Severity.high, None, True),
+            ("TLS-001", Severity.low, None, True),
+            ("TLS-001", Severity.high, "old", True),
+            ("TLS-001", Severity.high, "new", True),
+            ("TLS-001", Severity.high, "target", True),
+        ],
+    )
+    def test_site_without_https(
+        self,
+        tmp_path: Path,
+        check_id: str,
+        severity: Severity,
+        https_page: str | None,
+        is_new: bool,
+    ) -> None:
+        old_page, gone_page, new_page = (f"http://example.com/{name}" for name in "abc")
+        target = TARGET if https_page == "target" else "http://example.com/"
+        old = _finding(old_page, gone_page, check_id=check_id, severity=severity)
+        new = _finding(old_page, new_page, check_id=check_id)
+        secure = [_finding(A)]
+        result = _compare(
+            tmp_path,
+            _result(old, *secure * (https_page == "old"), target=target),
+            _result(new, target=target, checked_urls=[gone_page, *[A] * (https_page == "new")]),
+        )
+        assert result.is_new(new) == is_new
+        assert result.baseline is not None
+        # The page that is gone does not mean that the site has HTTPS now.
+        resolved = [old.check_id for old in result.baseline.resolved]
+        assert (check_id in resolved) == (check_id == "TLS-003" or https_page is not None)
+
     def test_same_problem_with_several_severities(self, tmp_path: Path) -> None:
         old = _result(_finding(A, severity=Severity.low), _finding(A, observed="y"))
         result = _compare(tmp_path, old, _result(_finding(A)))

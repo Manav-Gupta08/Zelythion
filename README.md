@@ -209,7 +209,8 @@ of the same site.
 
 - **Known** means that the baseline has the finding on every page that it affects, with at least the
   same severity. A known problem that spreads to another page counts as new, and `new_urls` in the
-  JSON report says where.
+  JSON report says where. On a site without any HTTPS, that problem (`TLS-001`, `TLS-002`) counts
+  once, not for every page.
 - **No longer found** lists the pages that were checked again and do not have the problem now.
   Pages that did not load, or were not reached, are counted separately, because they may still
   have it.

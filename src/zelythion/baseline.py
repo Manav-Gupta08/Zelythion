@@ -11,6 +11,9 @@ Observed values are compared only for checks whose component does not tell diffe
 problems apart. Others change without the problem changing, such as the days until a
 certificate expires.
 
+A site without any HTTPS is the exception. That is one problem, however many pages there
+are. If either scan saw a page over HTTPS, pages without it are compared one by one.
+
 A finding is gone only from pages that this scan has seen. A page that did not load, or
 that was beyond a limit, may still have the problem.
 """
@@ -39,6 +42,9 @@ _SUPPORTED_SCHEMA = "1."
 
 # These checks have one component for everything that they find.
 _COMPARED_BY_VALUE = frozenset({"DSC-002", "DSC-004", "HDR-008"})
+
+# These describe the whole site if it has no HTTPS, although they are observed page by page.
+_SITE_WIDE = frozenset({"TLS-001", "TLS-002"})
 
 _Problem = tuple[str, str | None, str | None]
 
@@ -98,14 +104,17 @@ class Baseline(BaseModel):
             for url in _urls(old):
                 ranks[url] = min(old.severity.rank, ranks.get(url, old.severity.rank))
 
+        site_wide = frozenset() if self._has_https(result) else _SITE_WIDE
         new_urls: dict[str, list[str]] = {}
         for finding in result.findings:
             ranks = known.get(_problem(finding), {})
             worst = finding.severity.rank
+            if finding.check_id in site_wide and min(ranks.values(), default=worst + 1) <= worst:
+                continue
             if urls := [url for url in _urls(finding) if ranks.get(url, worst + 1) > worst]:
                 new_urls[finding.id] = urls
 
-        resolved, unchecked = self._gone(result)
+        resolved, unchecked = self._gone(result, site_wide)
         comparison = BaselineComparison(
             scan_id=self.scan_id,
             started_at=self.started_at,
@@ -120,7 +129,18 @@ class Baseline(BaseModel):
             }
         )
 
-    def _gone(self, result: ScanResult) -> tuple[list[ResolvedFinding], int]:
+    def _has_https(self, result: ScanResult) -> bool:
+        """Return True if either scan saw a page of the site over HTTPS."""
+        urls = [self.target, result.target, *result.checked_urls]
+        for old in self.findings:
+            urls += _urls(old)
+        for finding in result.findings:
+            urls += _urls(finding)
+        return any(url.lower().startswith("https:") for url in urls)
+
+    def _gone(
+        self, result: ScanResult, site_wide: frozenset[str]
+    ) -> tuple[list[ResolvedFinding], int]:
         """Return the problems that are gone, and the number of those that may still exist."""
         present: dict[_Problem, set[str]] = {}
         for finding in result.findings:
@@ -136,6 +156,8 @@ class Baseline(BaseModel):
         missing: dict[_Problem, tuple[_ReportedFinding, dict[str, None]]] = {}
         for old in sorted(self.findings, key=lambda old: old.severity.rank):
             problem = _problem(old)
+            if old.check_id in site_wide and problem in present:
+                continue
             _, urls = missing.setdefault(problem, (old, {}))
             urls.update(dict.fromkeys(u for u in _urls(old) if u not in present.get(problem, ())))
 
