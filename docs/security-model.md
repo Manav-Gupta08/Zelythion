@@ -1,172 +1,153 @@
 # Security Model
 
-## 1. Overview and Core Philosophy
+## 1. Overview
 
-Zelythion is built upon the **principle of explicit authorization and defensive safety by design**.
-Security scanners interact directly with target web infrastructure; without strict built-in
-guardrails, a scanner could easily become a vector for Server-Side Request Forgery (SSRF),
-unintended denial of service, secret exfiltration, or accidental scanning of unauthorized hosts.
-
-This document outlines the security architecture, threat mitigations, and validation controls
-enforced across every layer of the Zelythion scanning engine.
+A security scanner sends requests on behalf of its operator and processes whatever
+comes back. Without guardrails it could be turned against internal services, overload
+a target, or leak secrets through its reports. This document describes the controls
+that prevent this. See [threat-model.md](threat-model.md) for the threats they address.
 
 ---
 
-## 2. Authorization and Consent Gate
+## 2. Authorization
 
-Before any network request is issued, Zelythion enforces an explicit authorization gate:
-
-1. **CLI Banner and Interactive Confirmation**:
-   - Unless bypassed with `--yes` / `-y` (intended for automated CI/CD pipelines in authorized environments),
-     the CLI prompts the operator to confirm that they have written authorization to scan the target.
-2. **Deterministic Target URL Requirement**:
-   - The target must be an absolute URL with an explicit scheme (`https://` or `http://`) and valid hostname.
-3. **Audit Trail**:
-   - Every generated report logs the scan configuration, timestamps (UTC), target URL, and execution profile.
+- Before a scan, the CLI shows the authorization notice and asks the operator to
+  confirm. Any answer other than yes ends the program without sending a request.
+- `--yes` skips the prompt for automated use. Passing it is the operator's statement
+  that the scan is authorized.
+- Every report records the target, scan profile, start and end time (UTC), scanner
+  version, and the number of requests sent.
 
 ---
 
-## 3. Scope Enforcement and Target Validation
+## 3. Scan Scope
 
-Scope enforcement prevents the scanner from escaping its designated target boundary.
+The scope is derived from the target URL and applied to every link and redirect.
 
-### 3.1 Allowed Schemes
-- Only `https` and `http` schemes are permitted (`ALLOWED_SCHEMES = {"https", "http"}`).
-- Protocols such as `file://`, `gopher://`, `dict://`, `ftp://`, `ldap://`, `javascript:`, and `data:`
-  are rejected immediately by `ScopeValidator.validate_target_url()`.
+| Rule | Behaviour |
+|------|-----------|
+| Schemes | `https` and `http` only |
+| Host | The target's exact hostname. Subdomains are out of scope |
+| Port | A target on port 80 or 443 allows both of those. A target on any other port allows only that port |
+| Credentials | URLs that contain a user name or password are rejected |
+| Length | URLs over 4096 characters are rejected |
 
-### 3.2 Host and Origin Normalization
-- Target URLs are parsed using `urllib.parse`.
-- Schemes and hostnames are normalized to lowercase.
-- URL fragments (`#...`) are stripped immediately as they are client-side only.
-- Default ports (80 for HTTP, 443 for HTTPS) are normalized.
-- Trailing slashes in paths are normalized for deduplication while preserving query strings.
-
-### 3.3 Subdomain Policy
-- By default, subdomains of the target host are considered **out of scope**.
-- Cross-origin links encountered during crawling are logged as discovered but never fetched.
-- The crawler strictly checks `scope.is_url_in_scope(url)` before queuing any URL for traversal.
+Links that leave the scope are never requested. URLs are normalized before
+they are compared: lowercase scheme and host, no default port, and no fragment.
 
 ---
 
-## 4. Anti-SSRF (Server-Side Request Forgery) Protections
+## 4. SSRF Protection
 
-SSRF protection ensures the scanner cannot be used to probe internal infrastructure, loopback
-services, cloud metadata APIs, or local network devices.
+### 4.1 Blocked Destinations
 
-### 4.1 Blocked IP Ranges and Addresses
-The validator evaluates IP addresses against standard address ranges:
-- **Loopback**: `127.0.0.0/8`, `::1`
-- **Private (RFC 1918 & RFC 4193)**:
-  - `10.0.0.0/8`
-  - `172.16.0.0/12`
-  - `192.168.0.0/16`
-  - `fc00::/7` (IPv6 Unique Local)
-- **Link-Local**:
-  - `169.254.0.0/16` (IPv4)
-  - `fe80::/10` (IPv6)
-- **Multicast**: `224.0.0.0/4`, `ff00::/8`
-- **Broadcast / Reserved**: `255.255.255.255`, `0.0.0.0/8`
+- Loopback: `127.0.0.0/8`, `::1`, `localhost`, and `*.localhost`
+- Private: RFC 1918, `100.64.0.0/10`, `fc00::/7`, and every other range that is not
+  globally routable
+- Link-local, multicast, reserved, and unspecified addresses
+- Cloud metadata services: `169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`,
+  `168.63.129.16`, `192.0.0.192`, `metadata`, `metadata.google.internal`, and
+  `metadata.internal`
 
-### 4.2 Cloud Provider Metadata Endpoints
-Explicitly blocked hostnames and IPs:
-- `169.254.169.254` (AWS, GCP, Azure, DigitalOcean metadata)
-- `100.100.100.200` (Alibaba Cloud metadata)
-- `metadata.google.internal` (GCP metadata hostname)
-- `metadata` (common internal DNS alias)
-- `localhost` (standard loopback alias)
+The rules also apply to other spellings of an address, such as `2130706433`,
+`0x7f000001`, `0177.0.0.1`, and `127.1`, and to IPv4 addresses embedded in IPv6
+(mapped, 6to4, and NAT64).
 
-Attempts to scan any of these destinations raise a `PrivateDestinationError` and abort immediately.
+### 4.2 Resolved Addresses
 
----
+Hostnames are resolved once per scan. If any resulting address is blocked, the host is
+rejected. The connection then goes to the validated address itself, so a DNS record
+that changes later has no effect (DNS rebinding). Certificates are still verified
+against the original hostname.
 
-## 5. Redirect Validation and Hop Limits
+Proxy environment variables such as `HTTPS_PROXY` are ignored, because a proxy would
+resolve names where the result cannot be checked.
 
-HTTP redirects represent a common vector for scope bypass: an authorized target at `https://example.com`
-might redirect to `http://169.254.169.254/latest/meta-data/` or `https://internal.corp`.
+### 4.3 Lab Mode
 
-Zelythion's `BoundedHttpClient` enforces:
-1. **Per-Hop Scope Verification**:
-   - Redirect targets are extracted from the `Location` header, defragged, and validated
-     against `ScopeValidator.validate_url_in_scope()` *before* making the next request.
-   - If a redirect points to an unapproved host or private destination, a `RedirectOutOfScopeError`
-     is raised and the request chain terminates immediately.
-2. **Hop Budget**:
-   - Redirect chains are capped at `max_redirects` (default: 5). Infinite redirect loops
-     or excessive chains trigger a `MaxRedirectsExceededError`.
-3. **Redirect Loop Detection**:
-   - Previously visited URLs in the redirect chain are tracked; circular redirects are detected
-     and halted.
+`--lab-mode` permits loopback and private addresses for scanning local test
+environments. Link-local, multicast, reserved, and cloud metadata addresses stay
+blocked.
 
 ---
 
-## 6. Resource Limits and DoS Mitigation
+## 5. Redirects
 
-To prevent resource exhaustion on both the scanner host and the target system, strict bounds
-are enforced at multiple levels:
-
-| Parameter | Default | Range / Limit | Purpose |
-|-----------|---------|---------------|---------|
-| `timeout` | 10.0s | 1.0s – 120.0s | Per-request timeout |
-| `connect_timeout` | 5.0s | 1.0s – 30.0s | TCP connect timeout |
-| `max_scan_duration` | 300s (5m) | 10s – 3600s | Hard scan deadline |
-| `max_pages` | 50 | 1 – 500 | Crawl page budget |
-| `max_depth` | 2 | 0 – 10 | BFS crawl depth limit |
-| `max_response_bytes` | 2 MB | 64 KB – 10 MB | Protection against response bombs |
-| `rate_limit_per_second`| 5.0 req/s| 0.1 – 50.0 req/s | Polite scanning; prevents target overloading |
-
-### 6.1 Decompression Bomb Protection
-- Responses are streamed with byte limits.
-- If the decompressed payload exceeds `max_response_bytes`, streaming stops immediately
-  and a `ResponseTooLargeError` is raised.
+- Each redirect is checked against the scope before it is followed. A redirect out of
+  scope raises `RedirectOutOfScopeError`.
+- A request follows at most `max_redirects` redirects (default 5) and then raises
+  `TooManyRedirectsError`. This also ends redirect loops.
+- Each redirect counts against the request budget and the rate limit.
 
 ---
 
-## 7. Sensitive Data Redaction
+## 6. Resource Limits
 
-Security reports and scan evidence must never inadvertently become exfiltration logs.
-Zelythion implements multi-layer, one-way redaction:
+| Setting | CLI option | Default | Range |
+|---------|------------|---------|-------|
+| `max_depth` | `--depth` | 2 | 0 to 10 |
+| `max_pages` | `--max-pages` | 50 | 1 to 500 |
+| `max_requests` | `--max-requests` | 200, or twice `--max-pages` if higher | 1 to 2000 |
+| `max_scan_duration` | `--max-duration` | 300 s | 10 to 3600 s |
+| `requests_per_second` | `--rate` | 5 | 0.1 to 50 |
+| `timeout` | `--timeout` | 10 s | 1 to 120 s |
+| `connect_timeout` | | 5 s, or `timeout` if lower | 1 to 30 s |
+| `max_concurrency` | | 5 | 1 to 20 |
+| `max_response_size` | | 5 MB | 1 KB to 50 MB |
+| `max_redirects` | | 5 | 0 to 20 |
 
-### 7.1 Header Redaction
-- **Request Headers**: `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`,
-  `X-Auth-Token`, `Private-Token`.
-- **Response Headers**: `Set-Cookie`, `X-Set-Cookie`.
-- Values are replaced with `[REDACTED]` at the HTTP client boundary and re-verified at report serialisation.
+Responses are streamed. The size limit applies to decompressed data and stops the
+download as soon as it is exceeded (`ResponseSizeError`), which also covers compression
+bombs. `timeout` limits the time taken to read a whole response body, so a server
+cannot hold a connection open by sending one byte at a time.
 
-### 7.2 URL Query Parameter Redaction
-Sensitive query parameters (`token`, `api_key`, `secret`, `access_token`, `auth`, `password`,
-`passwd`, `session`, `jwt`, `key`) are replaced with `[REDACTED]` in URLs stored in evidence
-and reports.
-
-### 7.3 Pattern-Based Body Redaction
-Evidence excerpts are scanned for API keys, bearer tokens, private keys (`-----BEGIN PRIVATE KEY-----`),
-and JWTs (`eyJ...`), masking sensitive sequences before findings are recorded.
-
----
-
-## 8. Report Security and XSS Prevention
-
-HTML reports are rendered locally and may be shared among stakeholders. If target-controlled content
-(such as injected script tags in page titles, URLs, or headers) were rendered raw, viewing the report
-would execute attacker code in the operator's browser.
-
-Mitigations in `html_report.py`:
-- All dynamic fields (`title`, `description`, `observed_value`, `url`, `component`, `remediation`)
-  are escaped through `html.escape(quote=True)`.
-- No external CDNs, fonts, or scripts are loaded (`<meta name="robots" content="noindex, nofollow">`).
-  All styles and SVG icons are embedded directly.
-- The document restricts script execution — no JavaScript is included in the generated HTML report.
+A report states when a scan stopped at one of its budgets.
 
 ---
 
-## 9. Safe Scanning Modes (Passive vs. Active)
+## 7. TLS
 
-- **Passive Profile (Default)**:
-  - Only HTTP `GET` and `HEAD` requests.
-  - No form submissions.
-  - No fuzzing payloads or injection strings sent.
-  - Observation of headers, cookies, TLS transport, and rendered HTML structure.
-- **Active Profile (Explicit Opt-in)**:
-  - Requires `--profile active` and `--yes` confirmation.
-  - Narrow, non-destructive probe requests (e.g., verifying status code behavior).
-  - No credential stuffing, no brute forcing, no destructive SQL manipulation.
+Certificates are always verified. A certificate that is expired, untrusted, or issued
+for another host makes the request fail with `TlsError`. If this happens on the first
+page, the scan fails with exit code 11.
+
+`--insecure` turns verification off and is only accepted together with `--lab-mode`.
+
+---
+
+## 8. Redaction
+
+Redaction is one-way and happens when a finding is created, so secrets are never held
+in a `ScanResult` or written to a report.
+
+| Data | Treatment |
+|------|-----------|
+| Request headers | Values of `Authorization`, `Cookie`, `X-Api-Key`, and similar headers are replaced |
+| Response headers | Values of `Set-Cookie`, `WWW-Authenticate`, and `Proxy-Authenticate` are replaced |
+| Cookies | Findings name the cookie and its attributes, never its value |
+| URLs | Values of parameters such as `token`, `api_key`, `password`, `session`, and `signature` are replaced, and user information is removed |
+| Free text | Bearer tokens, JSON Web Tokens, AWS key IDs, private keys, and `password=...` style assignments are replaced |
+| Control characters | Removed, so that a target cannot send escape sequences to the operator's terminal |
+
+The full lists are in `src/zelythion/utils/__init__.py`. Pattern matching cannot
+recognise every secret, so treat reports as confidential.
+
+---
+
+## 9. Report Safety
+
+- All values in the HTML report are escaped with `html.escape(quote=True)`, and only
+  `http` and `https` references become links.
+- The report contains no scripts and loads nothing from the network. A
+  Content-Security-Policy in the document enforces this if escaping ever fails.
+- Target-controlled text shown in the terminal is escaped, so it cannot be interpreted
+  as formatting.
+
+---
+
+## 10. Scan Profiles
+
+- **Passive (default)**: sends only `GET` requests to URLs that the site links to, plus
+  one request to port 80 for HTTPS targets. It submits no forms and sends no payloads.
+- **Active**: reserved for future checks. No active checks exist yet, so this profile
+  currently does the same as the passive one, and says so in the report.

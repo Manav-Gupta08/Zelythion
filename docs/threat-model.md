@@ -6,7 +6,7 @@
 |-------|-------|
 | Product | Zelythion Security Scanner |
 | Version | 0.1.x |
-| Date | 2026-10 |
+| Date | 2026-12 |
 | Status | Living document — updated as capabilities expand |
 
 ---
@@ -31,10 +31,9 @@ This threat model considers:
 | Asset | Sensitivity | Notes |
 |-------|-------------|-------|
 | Scan report | High | May contain security weaknesses of a target application |
-| Operator credentials | High | Any credentials configured for authenticated scans |
-| Target response data | Medium | Headers, cookies, and body excerpts are stored in findings |
+| Target response data | Medium | Response headers and short excerpts are stored in findings, with secrets redacted |
 | Scanner configuration | Medium | Contains target URL, scan profile, and resource limits |
-| Scanner log output | Low-Medium | Debug logs may contain URLs and truncated response data |
+| Scanner log output | Low-Medium | Verbose output contains URLs, with secrets redacted |
 
 ---
 
@@ -60,8 +59,8 @@ Key trust boundaries:
    oversized bodies, and injection payloads in headers and HTML are expected.
 2. **File system**: The operator's file system is trusted for report writing.
    Report paths come from the operator, not the target.
-3. **DNS**: DNS is untrusted. DNS rebinding attacks (resolving to a private IP
-   after scope validation) are a documented limitation.
+3. **DNS**: DNS is untrusted. Resolved addresses are validated before the scanner
+   connects to them (see T-06).
 
 ---
 
@@ -80,18 +79,18 @@ Key trust boundaries:
 
 ### T-01: SSRF via Redirect Chain
 
-**Threat:** A target server returns a 301 redirect to a cloud metadata endpoint
-(169.254.169.254) or private IP to make the scanner exfiltrate internal data.
+**Threat:** A target server redirects to a cloud metadata endpoint (169.254.169.254)
+or private address to make the scanner access internal services.
 
 **Mitigations:**
-- Every redirect hop is validated against the scope before the next request.
-- `ScopeValidator._check_host_safety()` rejects private IPs, loopback, link-local,
-  multicast, and cloud metadata addresses.
-- `PrivateDestinationError` is raised and the redirect chain is terminated.
+- Every redirect is validated against the scope before the next request. Only the
+  target's own hostname and port are allowed.
+- `ScopeValidator` rejects private, loopback, link-local, multicast, reserved, and
+  cloud metadata addresses, in every notation that the operating system accepts.
+- The addresses that hostnames resolve to are checked in the same way (see T-06).
 
-**Residual risk:** DNS rebinding — if the target's hostname resolves to a safe IP
-during scope validation but then resolves to a private IP at connection time, the OS
-may still connect. Full mitigation requires connection-time IP revalidation (planned).
+**Residual risk:** With `--lab-mode`, private and loopback addresses are permitted by
+design. Cloud metadata endpoints stay blocked.
 
 ---
 
@@ -105,12 +104,14 @@ report in a browser could execute the payload.
 - All target-controlled content (URLs, header values, finding titles, evidence,
   descriptions) is processed through `html.escape()` before insertion into the
   HTML report template.
-- No `innerHTML` assignments or `eval()` calls are present in the report template.
-- The report includes `<meta name="robots" content="noindex, nofollow">`.
+- The report contains no scripts, and its Content-Security-Policy blocks scripts and
+  network requests.
+- Target-controlled text is escaped in terminal output as well, and control characters
+  are removed from it.
 
-**Residual risk:** Complex HTML parsing edge cases. The `html.escape()` function
-is the authoritative escaping mechanism for Python's standard library. Test suite
-covers XSS payload injection in all content fields.
+**Residual risk:** A future change to the template could miss an escape. The
+Content-Security-Policy and the tests that inject markup into report fields are the
+second line of defence.
 
 ---
 
@@ -121,31 +122,34 @@ response headers (Set-Cookie, WWW-Authenticate) or response bodies. These values
 should not appear in the scan report unredacted.
 
 **Mitigations:**
-- `SENSITIVE_RESPONSE_HEADERS` and `SENSITIVE_REQUEST_HEADERS` are redacted by the
-  HTTP client before responses are returned to checks.
-- `redact_url_query_params()` replaces values of sensitive URL parameters.
-- `redact_body_excerpt()` applies regex patterns to strip Bearer tokens, API keys,
-  password fields, and Basic auth from body excerpts.
-- A final redaction pass runs in `json_report.py` at serialization time.
+- The models redact URLs, headers, and text when a finding is created. No check can
+  bypass this, and secrets never reach a report generator.
+- The HTTP client redacts sensitive headers before checks see the response. Cookie
+  checks receive the raw header separately and report only names and attributes.
+- Error messages and log output use redacted URLs.
 
-**Residual risk:** Custom or non-standard secret patterns may not be detected by the
-current regex set. The regex set should be updated as new secret formats are identified.
+**Residual risk:** Custom or non-standard secret formats may not be recognised. The
+patterns should be extended as new formats are identified.
 
 ---
 
-### T-04: Denial of Service via Oversized Response
+### T-04: Denial of Service by the Target
 
-**Threat:** A target server sends a very large response body (or a zip-bomb via
-compressed content) to exhaust the scanner's memory.
+**Threat:** A target server sends a very large or highly compressed response, sends data
+extremely slowly, or generates endless links, to exhaust the scanner's memory or time.
 
 **Mitigations:**
-- `max_response_size` (default 5 MB) caps how many bytes are read per response.
-- `ResponseSizeError` is raised if the limit is exceeded.
-- `httpx` decompression errors are caught and classified as `DecompressionError`.
+- Responses are streamed. `max_response_size` (default 5 MB) applies to decompressed
+  data, and the download stops as soon as it is exceeded.
+- `timeout` limits the time taken to read a response body as a whole.
+- Requests, pages, and scan duration have hard limits. The crawl queue is bounded by the
+  request budget.
+- HTML parsing stops after one million characters.
 
-**Residual risk:** The limit is enforced after decompression starts. A highly compressed
-body may cause a brief memory spike before the limit is detected. Streaming decompression
-mitigates this but does not eliminate it.
+**Residual risk:** The timeout for response headers applies to each read, so a server that
+sends headers one byte at a time can hold a connection for longer. The scan deadline is
+checked between batches of requests, so a scan can overrun it by the time that the
+requests in flight take to finish.
 
 ---
 
@@ -156,10 +160,10 @@ causing legal liability or damage to the target.
 
 **Mitigations:**
 - The CLI requires explicit confirmation before any scan begins (authorization gate).
+- An authorization notice is shown with the prompt and at the top of every HTML report.
 - The `--yes` flag skips the prompt but the operator still explicitly passes it.
 - The scanner is passive by default — it does not submit forms or send probing payloads.
 - Documentation clearly states authorization requirements.
-- AUTHORIZATION_NOTICE is displayed before every scan.
 
 **Residual risk:** No technical enforcement can prevent an operator from lying about
 authorization. This is a legal and procedural control, not a technical one.
@@ -168,16 +172,17 @@ authorization. This is a legal and procedural control, not a technical one.
 
 ### T-06: DNS Rebinding Attack
 
-**Threat:** `example.com` resolves to a safe IP during scope validation, but at
-connection time the DNS record changes to 192.168.1.1. The scope check passes but
-the connection goes to an internal host.
+**Threat:** `example.com` resolves to a public address when it is checked and to
+192.168.1.1 when the connection is made, so the connection goes to an internal host.
 
-**Current status:** This is a **known, documented limitation** of the current implementation.
-The scope validator checks the hostname string and detects literal private IPs embedded
-in URLs. It does not perform DNS resolution during validation.
+**Mitigations:**
+- `AddressPinningTransport` resolves each hostname once per scan, validates every
+  address, and connects to a validated address. No second lookup takes place.
+- Proxy environment variables are ignored, because a proxy would resolve the name again
+  on its own side.
 
-**Planned mitigation:** Connection-time IP revalidation using a custom httpx transport
-that validates the resolved IP after the OS resolves it but before bytes are sent.
+**Residual risk:** An address can be public and still route to an internal service, for
+example through split-horizon routing. Use egress firewall rules where this matters.
 
 ---
 
@@ -197,10 +202,10 @@ These threats are out of scope for the current CLI-only version:
 
 - Multi-tenant abuse (no service layer exists yet).
 - API authentication bypass (no API exists yet).
-- Container escape (not containerized yet).
+- Container escape (depends on the container runtime and host).
 - Scan database injection (no database yet).
 
-These will be addressed when the API and service layer are introduced (Phase 10).
+These will be addressed if an API or service layer is introduced.
 
 ---
 
@@ -209,15 +214,15 @@ These will be addressed when the API and service layer are introduced (Phase 10)
 | Property | Mechanism |
 |----------|-----------|
 | Scope-bounded scanning | `ScopeValidator` enforced on every URL and every redirect hop |
-| No private IP access | `_reject_unsafe_ip()` rejects RFC 1918, loopback, link-local, multicast |
-| Cloud metadata blocked | Literal metadata IPs and hostnames blocked before socket open |
-| TLS verification on by default | `httpx.Client(verify=True)` — never disabled without explicit lab mode |
+| No private IP access | `ScopeValidator.check_ip()` runs on URLs and on resolved addresses, unless lab mode is on |
+| Cloud metadata blocked | Metadata addresses and hostnames are always blocked, including in lab mode |
+| TLS verification on by default | `verify_tls=False` is rejected unless lab mode is on |
 | Request budget enforced | `max_requests`, `max_pages`, `max_depth`, `max_scan_duration` all bounded |
 | Rate limiting enforced | `_TokenBucket` enforces `requests_per_second` |
-| Sensitive data redacted | Multi-layer redaction before evidence enters findings or reports |
+| Sensitive data redacted | Findings redact their own fields on construction |
 | XSS-safe HTML reports | `html.escape()` on all embedded content |
-| No credential stuffing | No login attempt logic exists in passive profile |
-| No destructive actions | No DELETE, POST, or PUT requests in passive profile |
+| No credential stuffing | No login logic exists |
+| No destructive actions | Only GET requests are sent |
 
 ---
 
@@ -225,7 +230,7 @@ These will be addressed when the API and service layer are introduced (Phase 10)
 
 | Risk | Accepted? | Notes |
 |------|-----------|-------|
-| DNS rebinding (connection-time revalidation gap) | Temporary | Planned mitigation in future phase |
+| Slowly sent response headers can outlast `timeout` | Accepted | Bounded per read (T-04) |
 | Operator misuse / scanning without authorization | Accepted (procedural) | Technical controls are supplementary |
 | Non-standard secret patterns in bodies | Accepted | Regex set will expand over time |
 | Heuristic checks (DSC-001, DSC-002, DSC-004) may false-positive | Accepted | Documented in each check |
@@ -237,6 +242,6 @@ These will be addressed when the API and service layer are introduced (Phase 10)
 This threat model must be reviewed when:
 - A new check type is added that sends active probes.
 - A service layer (API, web UI, database) is introduced.
-- The scanner is containerized or deployed as a service.
+- The scanner is deployed as a service.
 - A significant new dependency is added.
 - A security incident or near-miss occurs.

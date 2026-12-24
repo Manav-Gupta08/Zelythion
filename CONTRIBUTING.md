@@ -36,7 +36,17 @@ ruff check .
 ruff format .
 
 # Type check
-mypy src/
+mypy src/ tests/
+
+# Everything above in one go
+./scripts/run_checks.sh
+```
+
+To run the linters on every commit, install the hooks once:
+
+```bash
+pip install pre-commit
+pre-commit install
 ```
 
 ## Submitting a Pull Request
@@ -58,7 +68,7 @@ Do **not** open a public issue for security vulnerabilities.
 - Follow existing code conventions.
 - Use type annotations throughout.
 - Document public functions and classes.
-- Keep checks modular and focused.
+- Keep checks modular and focused. See [Adding a Check](docs/architecture.md#adding-a-check).
 
 ## Commit Message Format
 

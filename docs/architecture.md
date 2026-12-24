@@ -2,117 +2,141 @@
 
 ## Overview
 
-Zelythion uses a layered architecture designed to separate concerns
-cleanly: network access, scope enforcement, security checks, and reporting
-are each isolated into dedicated modules.
+Zelythion is a command-line application with one job per module. A scan flows in
+one direction:
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         CLI (cli.py)                            │
-│  • Entry point via Typer                                        │
-│  • Authorization confirmation gate                              │
-│  • Config building (ScanConfig)                                 │
-└─────────────────────────┬───────────────────────────────────────┘
-                          │
-┌─────────────────────────▼───────────────────────────────────────┐
-│                      Orchestrator (orchestrator.py)             │
-│  • Scan lifecycle management                                    │
-│  • Check scheduling                                             │
-│  • Resource budget enforcement                                  │
-│  • Result aggregation                                           │
-└──────┬──────────────────┬───────────────────┬───────────────────┘
-       │                  │                   │
-┌──────▼──────┐  ┌────────▼──────┐  ┌─────────▼──────────────────┐
-│ Scope       │  │ HTTP Client   │  │ Checks (checks/)            │
-│ (scope.py)  │  │ (http_client) │  │  • headers.py               │
-│             │  │               │  │  • cookies.py               │
-│ • URL norm  │  │ • Bounded     │  │  • tls.py                   │
-│ • IP checks │  │   requests    │  │  • disclosure.py            │
-│ • Allowlist │  │ • Scope check │  │  • injection.py             │
-└─────────────┘  │ • Timeouts    │  └─────────────────────────────┘
-                 │ • SSRF guard  │
-                 └───────────────┘
-                          │
-┌─────────────────────────▼───────────────────────────────────────┐
-│                   Crawler (crawler.py)                          │
-│  • Same-origin link discovery                                   │
-│  • Form identification (no submission)                          │
-│  • Depth/page/request budgets                                   │
-└─────────────────────────┬───────────────────────────────────────┘
-                          │
-┌─────────────────────────▼───────────────────────────────────────┐
-│               Reporting (reporting/)                            │
-│  • JSON report (json_report.py)                                 │
-│  • HTML report (html_report.py)                                 │
-│  • Sensitive data redaction                                     │
-└─────────────────────────────────────────────────────────────────┘
+              cli.py
+                │  ScanConfig
+                ▼
+          orchestrator.py ──────────────► ScanResult ──► reporting/
+            │         │                                   json_report.py
+            │         │ HttpResponse                      html_report.py
+            ▼         ▼
+       crawler.py   checks/ ──► Finding
+            │        headers, cookies, tls,
+            │        disclosure, integrity
+            ▼
+      http_client.py ──► page.py  (HTML parsing)
+            │
+            ▼
+       transport.py  (resolves, validates, and pins addresses)
+            │
+            ▼
+        target site
 ```
+
+`scope.py` is consulted at each network step: for the target URL, for every
+discovered link, for every redirect, and for every resolved IP address.
 
 ## Module Responsibilities
 
 ### cli.py
-- Typer CLI entry point
-- Authorization confirmation before any scan
-- Config building and validation
-- Progress display via Rich
+- Commands, options, and the authorization prompt.
+- Writes reports to stdout or a file, and everything else to stderr.
+- Maps the scan result to an exit code.
 
 ### config.py
-- Pydantic-validated `ScanConfig` model
-- All resource limits (timeout, pages, requests, concurrency, duration)
-- Scan profile selection (passive/active)
+- `ScanConfig`: a frozen Pydantic model with bounds on every resource limit.
+- `verify_tls` can only be turned off together with `lab_mode`.
+
+### orchestrator.py
+- Runs a scan from start to finish and always returns a `ScanResult`, including
+  for unreachable targets, timeouts, and Ctrl+C.
+- Runs every check on every page. A check that raises is recorded as an error and
+  does not stop the others.
+- For HTTPS targets on port 443, sends one extra request to port 80 to see whether
+  the site is also served over plain HTTP.
+- Merges repeated findings: a header missing on 40 pages is one finding that lists
+  40 URLs.
+
+### crawler.py
+- Breadth-first discovery of same-host links, up to the depth, page, and request
+  budgets.
+- Fetches up to `max_concurrency` pages at a time and yields them in a stable
+  order, so that two scans of the same site produce the same report.
+- Follows links only. Forms are never submitted.
+
+### http_client.py
+- `BoundedHttpClient`: rate limit, request budget, timeouts, response size cap, and
+  redirect handling.
+- Checks each redirect against the scan scope before following it.
+- Redacts sensitive headers. `Set-Cookie` headers stay available to the cookie
+  checks in a separate field, `HttpResponse.set_cookies`.
+
+### transport.py
+- `AddressPinningTransport`: resolves each hostname once per scan, rejects it if any
+  address is unsafe, and connects to the validated address.
 
 ### scope.py
-- URL normalization and validation
-- SSRF protection: private IPs, loopback, link-local, cloud metadata
-- Scope allowlist enforcement
-- Redirect destination validation
+- URL normalization, scheme and port rules, and the scope allowlist.
+- Classification of IP addresses, including alternative IPv4 spellings and IPv4
+  addresses embedded in IPv6.
+
+### page.py
+- One parser pass per page, shared by the crawler and the checks.
+
+### checks/
+- One class per check, derived from `BaseCheck`. `ALL_CHECKS` is the registry.
+- Checks receive a response and return `list[Finding]`. They have no side effects
+  and cannot send requests.
 
 ### models.py
-- `Finding`: structured security finding with evidence and metadata
-- `ScanResult`: complete scan output
-- `Evidence`: structured, sanitized HTTP evidence
-- Severity, Confidence, OWASP, CWE enumerations
+- `Finding`, `Evidence`, `ScanResult`, and the enumerations.
+- URL, header, and text fields redact secrets when the model is constructed, so a
+  check cannot forget to do it.
 
-### http_client.py (Phase 1)
-- httpx-based bounded HTTP client
-- Per-request scope re-validation
-- TLS verification (mandatory by default)
-- Compressed response handling with decompression limits
-- Sensitive header redaction
+### reporting/
+- Deterministic JSON and self-contained HTML, both rendered from `ScanResult`.
 
-### orchestrator.py (Phase 1)
-- Scan lifecycle coordination
-- Check scheduling and result collection
-- Resource budget tracking
-- Graceful cancellation
+### utils/
+- The redaction rules, used by every other module.
 
-### checks/ (Phase 2+)
-- Independent, modular check implementations
-- Each check returns `list[Finding]`
-- No side effects outside their return value
+## Adding a Check
 
-### reporting/ (Phase 3+)
-- Deterministic serialization
-- Sensitive-data redaction before output
-- HTML output with escaped untrusted content
+1. Derive a class from `BaseCheck`, set its metadata, and implement `run()`:
+
+   ```python
+   class MissingExampleHeaderCheck(BaseCheck):
+       check_id = "HDR-008"
+       name = "Missing Example-Header"
+       description = "Checks whether HTML responses include Example-Header."
+       owasp = OWASP_A02
+       detection_method = DetectionMethod.passive_header
+
+       def run(self, response: HttpResponse) -> list[Finding]:
+           if not is_html_page(response) or response.header("example-header"):
+               return []
+           return [self._finding(response, title=..., severity=..., ...)]
+   ```
+
+2. Add an instance to `ALL_CHECKS` in `checks/__init__.py`. The CLI, the
+   orchestrator, and `zelythion checks list` pick it up from there.
+3. Add tests for a response that triggers the check and one that does not.
+4. Add a row to [owasp-coverage.md](owasp-coverage.md).
 
 ## Design Decisions
 
-### Why src/-based layout?
-Prevents accidental imports from the project root during testing.
-Ensures the installed package is always tested, not the raw source tree.
+### Why a src/ layout?
+It prevents accidental imports from the project root, so tests run against the
+installed package.
 
-### Why Pydantic for config and models?
-Strict validation at construction time catches misconfiguration before
-any network activity. Frozen models prevent mutation after construction.
+### Why Pydantic for configuration and models?
+Validation at construction catches mistakes before any network activity. Frozen
+models cannot be changed afterwards.
 
-### Why scope validation before DNS resolution?
-DNS results can change between validation and connection time (TOCTOU).
-The scope validator rejects obvious static SSRF (literal private IPs, blocked
-hostnames). The HTTP client must perform connection-time destination validation
-as a second layer of defence.
+### Why are addresses pinned?
+Checking a hostname before a request says nothing about where the connection will
+go: a public name can resolve to a private address, or to a different address the
+second time it is looked up. Validating the resolved address and then connecting to
+that same address closes the gap. The original hostname is still used for the `Host`
+header, SNI, and certificate verification.
 
-### Why no TLS verification disable by default?
-Disabling TLS verification defeats the purpose of HTTPS entirely and exposes
-the scanner's own traffic to interception. A separate lab mode flag is planned
-for isolated environments with self-signed certificates.
+### Why are proxy environment variables ignored?
+A proxy resolves names on its own side, where the resulting address cannot be
+validated.
+
+### Why is TLS verification tied to lab mode?
+A scanner that accepts any certificate can be fed false results by anyone on the
+network path. `--insecure` exists for local test environments with self-signed
+certificates and therefore requires `--lab-mode`.

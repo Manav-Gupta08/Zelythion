@@ -29,9 +29,10 @@ Planned items are listed separately and must not be treated as delivered coverag
 
 | Check ID | Description | Mode | Evidence Required | Limitations | Status |
 |----------|-------------|------|-------------------|-------------|--------|
-| AUTH-001 | Authentication bypass probe | Active | 401/403 → 200 on restricted resource | Requires authenticated baseline | 📋 |
 | — | Insecure direct object reference | Active | Enumerable IDs returning 200 | Needs authenticated session | 📋 |
 | — | Path traversal | Active | Escaped path in response or 200 on ../../ | Needs active probe | 📋 |
+
+| — | SSRF via URL parameter probe | Active | Out-of-band callback or a specific error | Part of A01 since the 2025 edition | 📋 |
 
 **Black-box limit:** Authorization decisions are server-side. Whether a user can access a resource
 depends on session state not available to a passive scanner.
@@ -45,7 +46,7 @@ depends on session state not available to a passive scanner.
 | HDR-001 | Missing Content-Security-Policy | Passive | Confirmed | CWE-693, CWE-1021 | ✅ |
 | HDR-002 | Missing X-Content-Type-Options | Passive | Confirmed | CWE-693 | ✅ |
 | HDR-003 | Missing X-Frame-Options / frame-ancestors | Passive | Confirmed | CWE-1021 | ✅ |
-| HDR-005 | Missing Referrer-Policy | Passive | Confirmed | CWE-116 | ✅ |
+| HDR-005 | Missing Referrer-Policy | Passive | Confirmed | CWE-200 | ✅ |
 | HDR-006 | Missing Permissions-Policy | Passive | Confirmed | CWE-693 | ✅ |
 | HDR-007 | Server software version disclosure | Passive | Confirmed | CWE-200 | ✅ |
 | CKI-001 | Cookie missing Secure flag | Passive | Confirmed | CWE-614, CWE-311 | ✅ |
@@ -55,14 +56,19 @@ depends on session state not available to a passive scanner.
 | DSC-002 | Verbose error page / stack trace | Passive | Probable | CWE-209, CWE-200 | ✅ |
 | DSC-003 | X-Powered-By / technology disclosure headers | Passive | Confirmed | CWE-200, CWE-16 | ✅ |
 
+Some of these CWEs are listed under other categories by OWASP: CWE-548 and CWE-1275 under
+A01, and CWE-209 under A10. The checks are mapped to A02 because its description names their
+causes: missing security headers, directory listings, and stack traces shown to users.
+
 ---
 
-## A03 — Software and Data Integrity Failures
+## A03 — Software Supply Chain Failures
 
 | Check ID | Description | Mode | Limitations | Status |
 |----------|-------------|------|-------------|--------|
-| — | Subresource Integrity (SRI) missing on external scripts | Passive | Can be detected on HTML pages | 📋 |
 | — | Dependency manifest analysis | Configuration | Requires access to package.json / requirements.txt | 📋 |
+
+**Black-box limit:** Dependencies and build pipelines are not visible from outside.
 
 ---
 
@@ -75,12 +81,14 @@ depends on session state not available to a passive scanner.
 | TLS-002 | HTTP URL does not redirect to HTTPS | Passive | Confirmed | CWE-319 | ✅ |
 | TLS-003 | Sensitive path (login, admin, payment) served over HTTP | Passive | Probable | CWE-319, CWE-311, CWE-522 | ✅ |
 | DSC-004 | Mixed content — HTTP resources on HTTPS page | Passive | Probable | CWE-319, CWE-829 | ✅ |
-| TLS-004 | Certificate validity / expiry | Passive | Confirmed | CWE-295 | 📋 |
-| TLS-005 | Certificate hostname mismatch | Passive | Confirmed | CWE-297 | 📋 |
+| TLS-004 | TLS certificate expires within 14 days | Passive | Confirmed | CWE-298 | ✅ |
 
-**Black-box limit:** Cipher suite selection, protocol version (TLS 1.0/1.1/1.2/1.3), and
-certificate chain validation require direct TLS inspection not performed in the current
-passive phase. Use `ssllabs.com` or `testssl.sh` for deep TLS analysis.
+TLS-001 and TLS-002 also run against port 80 of HTTPS targets. A certificate that is already
+expired, untrusted, or issued for another host is not a finding: it stops the scan with a TLS
+error and exit code 11.
+
+**Black-box limit:** Supported cipher suites and protocol versions can only be determined with
+many separate handshakes, which Zelythion does not perform. Use `ssllabs.com` or `testssl.sh` for deep TLS analysis.
 
 ---
 
@@ -88,7 +96,7 @@ passive phase. Use `ssllabs.com` or `testssl.sh` for deep TLS analysis.
 
 | Check ID | Description | Mode | Limitations | Status |
 |----------|-------------|------|-------------|--------|
-| INJ-001 | Reflected XSS indicator (passive body scan) | Passive | Heuristic only; active probe needed for confirmation | 📋 |
+| INJ-001 | Reflected XSS indicator | Active | Requires sending a harmless marker and finding it in the response | 📋 |
 | INJ-002 | SQL error injection via active probe | Active | Requires active testing enabled | 📋 |
 | INJ-003 | Server-Side Template Injection | Active | Requires active testing and response correlation | 📋 |
 
@@ -106,7 +114,7 @@ authenticated testing and manual review.
 
 ---
 
-## A07 — Identification and Authentication Failures
+## A07 — Authentication Failures
 
 | Check ID | Description | Mode | Limitations | Status |
 |----------|-------------|------|-------------|--------|
@@ -118,16 +126,18 @@ authenticated testing and manual review.
 
 ---
 
-## A08 — Software and Data Integrity Failures
+## A08 — Software or Data Integrity Failures
 
-| Check ID | Description | Mode | Limitations | Status |
-|----------|-------------|------|-------------|--------|
-| — | Subresource Integrity (SRI) missing | Passive | Detectable from HTML | 📋 |
-| — | Unsigned software update endpoints | Configuration | Out of scope for HTTP scan | ❌ |
+| Check ID | Description | Mode | Confidence | CWE | Status |
+|----------|-------------|------|-----------|-----|--------|
+| SRI-001 | Third-party script or stylesheet without an integrity hash | Passive | Confirmed | CWE-353, CWE-829 | ✅ |
+
+**Black-box limit:** Resources added by scripts are missed. Update signing and deserialization
+cannot be assessed from outside.
 
 ---
 
-## A09 — Security Logging and Monitoring Failures
+## A09 — Security Logging and Alerting Failures
 
 **Black-box limit:** Whether security events are being logged cannot be determined from
 external HTTP scanning. Internal audit trail verification requires access to application
@@ -135,14 +145,13 @@ logs or monitoring infrastructure.
 
 ---
 
-## A10 — Server-Side Request Forgery (SSRF)
+## A10 — Mishandling of Exceptional Conditions
 
-| Check ID | Description | Mode | Limitations | Status |
-|----------|-------------|------|-------------|--------|
-| — | SSRF via URL parameter probe | Active | Requires out-of-band callback or specific error response | 📋 |
+No check is mapped to this category. DSC-002 detects one symptom, error details shown to
+users, and is listed under A02.
 
-Note: Zelythion itself implements SSRF protection in its scope validator and HTTP client
-to prevent the scanner from being used as an SSRF vector against internal infrastructure.
+**Black-box limit:** Whether an application fails safely depends on internal error handling
+that passive observation rarely triggers.
 
 ---
 
@@ -152,15 +161,15 @@ to prevent the scanner from being used as an SSRF vector against internal infras
 |----------|-------------------|---------|---------------------------|
 | A01 Broken Access Control | 0 | 3 | Many |
 | A02 Security Misconfiguration | 12 | 0 | Few |
-| A03 Software/Data Integrity | 0 | 2 | Few |
-| A04 Cryptographic Failures | 5 | 2 | TLS internals |
+| A03 Software Supply Chain Failures | 0 | 1 | Most |
+| A04 Cryptographic Failures | 6 | 0 | TLS internals |
 | A05 Injection | 0 | 3 | Many |
 | A06 Insecure Design | 0 | 0 | Most |
-| A07 Auth Failures | 2 (via cookie) | 3 | Many |
-| A08 Integrity Failures | 0 | 1 | Most |
-| A09 Logging Failures | 0 | 0 | All |
-| A10 SSRF | 0 | 1 | Most |
-| **Total** | **17** | **15** | — |
+| A07 Authentication Failures | 0 (partial via CKI-001, CKI-002, TLS-003) | 2 | Many |
+| A08 Software or Data Integrity Failures | 1 | 0 | Most |
+| A09 Security Logging and Alerting Failures | 0 | 0 | All |
+| A10 Mishandling of Exceptional Conditions | 0 (partial via DSC-002) | 0 | Most |
+| **Total** | **19** | **9** | — |
 
 ---
 
@@ -168,9 +177,8 @@ to prevent the scanner from being used as an SSRF vector against internal infras
 
 Where applicable, checks map to the OWASP WSTG v4.2:
 
-- WSTG-CONF-05: Enumerate Infrastructure and Application Admin Interfaces (DSC-001)
+- WSTG-CONF-04: Review Old Backup and Unreferenced Files for Sensitive Information (DSC-001)
 - WSTG-CONF-07: Test HTTP Strict Transport Security (HDR-004)
-- WSTG-CONF-08: Test RIA Cross Domain Policy
 - WSTG-SESS-02: Testing for Cookies Attributes (CKI-001, CKI-002, CKI-003)
 - WSTG-CRYP-01: Testing for Weak Transport Layer Security (TLS-001, TLS-002, TLS-003)
 - WSTG-ERRH-01: Testing for Improper Error Handling (DSC-002)

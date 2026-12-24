@@ -55,23 +55,31 @@ docker build -t zelythion:latest -f docker/Dockerfile .
 Mount a local directory to receive generated JSON or HTML reports:
 
 ```bash
-docker run --rm -v "$(pwd)/reports:/app/reports" \
+mkdir -p reports
+docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/reports:/app/reports" \
     zelythion:latest scan https://your-authorized-target.example \
     --yes \
-    --format html \
     --output /app/reports/scan-report.html
+```
+
+`--user` runs the scanner with your own user ID. Without it, the container's user (UID
+10001) usually has no permission to write to a mounted directory on Linux.
+
+Reports are written to stdout by default, so a volume is not needed for a single file:
+
+```bash
+docker run --rm zelythion:latest scan https://your-authorized-target.example \
+    --yes --format json > scan-report.json
 ```
 
 ### 3.3 Hardened Container Configuration
 The container image follows strict security practices:
 - **Non-Root Execution**: Runs under a dedicated unprivileged user (`zelythion:zelythion`, UID 10001).
 - **Minimal Base Image**: Uses `python:3.12-slim-bookworm` to minimize attack surface.
-- **Read-Only Root Filesystem Compatible**: Output files are restricted to designated volume mounts.
-- **No Insecure Capabilities**: Drops `ALL` Linux capabilities when deployed in Kubernetes/Docker:
+- **No Capabilities Needed**: The scanner runs with all Linux capabilities dropped:
   ```bash
   docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
-      -v "$(pwd)/reports:/app/reports" \
-      zelythion:latest scan https://example.com --yes
+      zelythion:latest scan https://your-authorized-target.example --yes
   ```
 
 ---
@@ -87,11 +95,10 @@ Zelythion can be integrated into automated security verification workflows.
     pip install .
     zelythion scan https://staging.authorized-target.example \
       --yes \
-      --profile passive \
-      --format json \
       --output zelythion-report.json
 
 - name: Archive Scan Report
+  if: always()  # Findings make the previous step fail.
   uses: actions/upload-artifact@v4
   with:
     name: security-report
@@ -101,10 +108,16 @@ Zelythion can be integrated into automated security verification workflows.
 ### Exit Codes for CI/CD Gates
 Zelythion produces deterministic exit codes to allow pipeline gating:
 - `0`: Scan completed with **no critical or high severity findings**.
-- `1`: Scan completed with **high severity findings**.
-- `2`: Scan completed with **critical severity findings**.
-- `10`: Configuration or target validation error (e.g., SSRF destination rejected).
-- `11`: Scan execution error or network failure.
+- `1`: The worst finding has **high severity**.
+- `2`: The worst finding has **critical severity**.
+- `10`: The target or configuration was rejected, or authorization was not confirmed.
+- `11`: The scan failed or stopped early, or the report could not be written.
+
+If a scan stops early but has already found high or critical issues, it exits with `1` or
+`2`. The JSON report's `status` field shows whether the scan was complete.
+
+Mistyped options also exit with `2`, which is the convention for command-line tools. In
+that case no report is written.
 
 ---
 
@@ -113,6 +126,8 @@ Zelythion produces deterministic exit codes to allow pipeline gating:
 1. **Network Egress Controls**:
    - Ensure scanning runners have egress firewalls configured so they can only contact approved
      target IP ranges and cannot access internal management planes.
+   - The scanner ignores `HTTP_PROXY` and `HTTPS_PROXY`, so runners need direct access to
+     the target.
 2. **Dedicated Scanning Runner**:
    - Run scans on isolated, ephemeral runners to prevent cross-scan contamination or persistent state leakage.
 3. **Artifact Protection**:

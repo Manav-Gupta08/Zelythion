@@ -2,16 +2,14 @@
 
 ## 1. Overview
 
-Zelythion adheres to strict automated testing standards. Because a security scanner
-interacts with potentially hostile network endpoints, regression testing and boundary verification
-are critical to ensuring that safety controls cannot be bypassed.
+A security scanner processes hostile input, so the tests focus on proving that its
+safety controls cannot be bypassed.
 
-Key testing principles:
-- **No live network calls in standard test suites**: All network interactions use `httpx.MockTransport`
-  with predetermined request/response fixtures.
-- **Deterministic and reproducible**: Tests run identically across environments without external dependencies.
-- **Strict typing**: Static analysis with `mypy --strict` passes with zero errors or suppressions.
-- **High test coverage**: Code coverage is maintained well above the mandatory 70% threshold.
+- **No external network access.** Unit tests use `httpx.MockTransport`. Integration
+  tests start their own servers on `127.0.0.1`.
+- **Strict typing.** `mypy --strict` covers both the source and the tests.
+- **Coverage.** Branch coverage must stay at or above 95% (`fail_under` in
+  `pyproject.toml`).
 
 ---
 
@@ -19,111 +17,85 @@ Key testing principles:
 
 ```
 tests/
-├── conftest.py                      # Shared fixtures (mock transport, config, findings)
-└── unit/
-    ├── test_scope.py                # Target validation, SSRF, scheme, private IPs (45 tests)
-    ├── test_config.py               # Pydantic configuration bounds and validation (17 tests)
-    ├── test_models.py               # Finding, ScanResult, Evidence, and immutability (25 tests)
-    ├── test_http_client.py          # Bounded client, timeouts, redirects, redaction (29 tests)
-    ├── test_checks.py               # Security header checks & cookie checks (50 tests)
-    ├── test_tls_checks.py           # Transport & HTTPS enforcement checks (23 tests)
-    ├── test_disclosure_checks.py    # Directory listing, verbose errors, mixed content (32 tests)
-    ├── test_crawler.py              # BFS crawler, link extraction, bounds, deduplication (22 tests)
-    ├── test_json_report.py          # JSON serialization, redaction, sorting, file output (25 tests)
-    └── test_html_report.py          # HTML generation, XSS prevention, CDN isolation (25 tests)
+├── conftest.py                     # Shared fixtures
+├── unit/
+│   ├── test_scope.py               # Target validation, SSRF, address classification
+│   ├── test_transport.py           # DNS resolution, address validation, and pinning
+│   ├── test_config.py              # Configuration bounds
+│   ├── test_models.py              # Findings, scan results, redaction by the models
+│   ├── test_redaction.py           # Redaction rules for URLs, headers, and text
+│   ├── test_http_client.py         # Limits, redirects, cookies, error handling
+│   ├── test_page.py                # HTML parsing
+│   ├── test_crawler.py             # Link discovery, budgets, ordering, concurrency
+│   ├── test_checks.py              # Header and cookie checks
+│   ├── test_tls_checks.py          # Transport and certificate checks
+│   ├── test_disclosure_checks.py   # Disclosure, mixed content, and integrity checks
+│   ├── test_orchestrator.py        # Whole scans against mock sites
+│   ├── test_json_report.py         # JSON structure, sorting, redaction
+│   ├── test_html_report.py         # HTML escaping and optional sections
+│   └── test_cli.py                 # Options, output routing, exit codes
+└── integration/
+    └── test_local_scan.py          # Real sockets, TLS, and the installed command
 ```
 
-Total active tests: **283 passing unit tests**.
+The TLS integration tests create a certificate with the `openssl` command and are
+skipped where it is not installed.
 
 ---
 
-## 3. Running Tests Locally
+## 3. Running Tests
 
-### Run the Full Test Suite
 ```bash
-# Quick test run
+# Everything
 pytest
 
-# Verbose test run with short tracebacks
-pytest -v --tb=short
-```
-
-### Run Tests with Coverage Report
-```bash
-# Terminal report with missing lines
+# With a coverage report
 pytest --cov=zelythion --cov-report=term-missing
 
-# Generate XML coverage for IDE / CI integration
-pytest --cov=zelythion --cov-report=xml
-```
+# Unit tests only
+pytest tests/unit
 
-### Run Focused Subsets
-```bash
-# Test scope and SSRF protection only
-pytest tests/unit/test_scope.py
-
-# Test security checks (headers, cookies, TLS, disclosure)
-pytest tests/unit/test_checks.py tests/unit/test_tls_checks.py tests/unit/test_disclosure_checks.py
-
-# Test reporting and XSS escaping
-pytest tests/unit/test_html_report.py tests/unit/test_json_report.py
+# One area
+pytest tests/unit/test_scope.py tests/unit/test_transport.py
 ```
 
 ---
 
 ## 4. Linting, Formatting, and Type Checking
 
-All code contributions must pass automated linting and type checking before merging.
-
-### Ruff Lint and Format
 ```bash
-# Run Ruff linter
-ruff check .
+ruff check .            # Lint (add --fix to correct automatically)
+ruff format .           # Format (add --check to verify only)
+mypy src/ tests/        # Type check in strict mode
 
-# Run Ruff linter with auto-fix
-ruff check --fix .
-
-# Verify formatting without altering files
-ruff format --check .
-
-# Auto-format all files
-ruff format .
+./scripts/run_checks.sh # All of the above, plus the tests with coverage
 ```
-
-### Static Type Checking with Mypy
-```bash
-# Check both library source code and test files in strict mode
-mypy src/ tests/
-```
-
-Configured Mypy flags (enforced in `pyproject.toml`):
-- `strict = true`
-- `warn_return_any = true`
-- `warn_unused_configs = true`
-- `ignore_missing_imports = false`
 
 ---
 
-## 5. Security Regression Testing Areas
+## 5. Security Regression Areas
 
-| Area | Key Test Cases |
+| Area | Key test cases |
 |------|----------------|
-| **SSRF Mitigation** | Loopback IPv4 (`127.0.0.1`), IPv6 (`::1`), link-local (`169.254.169.254`), private RFC 1918 blocks, cloud metadata hostnames (`metadata.google.internal`), uppercase/mixed-case hostname normalization. |
-| **Redirect Boundaries** | Cross-host redirects outside scope, redirect chains exceeding budget, redirects from HTTPS to HTTP, redirect loops. |
-| **XSS in Reporting** | Target response containing `<script>` or `<img onerror=...>` in title, description, URL, or header values verified to be escaped in HTML reports. |
-| **Secret Redaction** | `Authorization` headers, cookies with session IDs, query parameters containing tokens or API keys verified to be sanitized in evidence models and JSON/HTML reports. |
-| **Resource Limits** | Responses exceeding `max_response_bytes`, crawl depth exceeding `max_depth`, crawl page count exceeding `max_pages`. |
+| **SSRF** | Loopback, private, link-local, and metadata addresses; decimal, octal, hexadecimal, and shortened IPv4; IPv4 inside IPv6; hostnames that resolve to unsafe addresses; addresses that change between lookups |
+| **Redirects** | Redirects out of scope, to other ports, or to metadata endpoints; chains over the limit; malformed `Location` headers |
+| **Secret redaction** | Cookies, tokens in URLs, headers, and bodies; a full scan whose reports are searched for the planted secret |
+| **Report injection** | Markup in titles, URLs, headers, and evidence; `javascript:` links; terminal control characters |
+| **Resource limits** | Oversized and compressed responses, slow responses, link farms, and scan deadlines |
 
 ---
 
-## 6. Continuous Integration (CI)
+## 6. Continuous Integration
 
-The GitHub Actions CI pipeline (`.github/workflows/ci.yml`) automatically executes on every
-push and pull request to `main` across Python 3.11 and 3.12:
+`.github/workflows/ci.yml` runs on pushes to `main` and `develop` and on pull
+requests to `main`. Every job must pass:
 
-1. **Lint Job**: `ruff check` and `ruff format --check`
-2. **Type Check Job**: `mypy src/ tests/`
-3. **Test Job**: `pytest` with coverage upload
-4. **Build Job**: Wheel and source distribution packaging verification
-5. **Dependency Audit**: `pip-audit` for known vulnerabilities
-6. **Secret Scanning**: `detect-secrets` scan
+1. **Lint**: `ruff check` and `ruff format --check`
+2. **Type check**: `mypy src/ tests/`
+3. **Tests**: `pytest` with coverage on Python 3.11 and 3.12
+4. **Build**: wheel and source distribution, followed by a check of the installed command
+5. **Dependency audit**: `pip-audit`
+6. **Secret scan**: `detect-secrets`
+
+Fake credentials in tests need a `# pragma: allowlist secret` comment on the same
+line. Without it, the secret scan fails.
