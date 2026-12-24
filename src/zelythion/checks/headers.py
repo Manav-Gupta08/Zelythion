@@ -264,6 +264,13 @@ class MissingXFrameOptionsCheck(BaseCheck):
         ]
 
 
+def enables_hsts(response: HttpResponse) -> bool:
+    """Return True if the response has browsers use HTTPS for its host from now on."""
+    max_age = _HSTS_MAX_AGE_RE.search(response.header("strict-transport-security") or "")
+    # max-age=0 tells browsers to forget the policy, and is required syntax.
+    return response.is_https and max_age is not None and int(max_age.group(1)) > 0
+
+
 class MissingHSTSCheck(BaseCheck):
     check_id = "HDR-004"
     name = "Missing Strict-Transport-Security (HSTS)"
@@ -277,11 +284,9 @@ class MissingHSTSCheck(BaseCheck):
     def run(self, response: HttpResponse) -> list[Finding]:
         if not response.is_https or not is_html_page(response):
             return []
-        value = response.header("strict-transport-security")
-        max_age = _HSTS_MAX_AGE_RE.search(value or "")
-        # max-age=0 tells browsers to forget the policy, and is required syntax.
-        if max_age and int(max_age.group(1)) > 0:
+        if enables_hsts(response):
             return []
+        value = response.header("strict-transport-security")
 
         return [
             self._finding(

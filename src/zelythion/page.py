@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 # Markup beyond this point is ignored, to bound the time spent on hostile pages.
 MAX_PARSED_CHARS = 1_000_000
 
+# Longer base URLs are ignored, because every relative URL of the page is joined with it.
+_MAX_BASE_CHARS = 2_000
+
 # Tags that load, embed, or submit to another URL, and the attribute holding it.
 _RESOURCE_ATTRIBUTES: dict[str, str] = {
     "audio": "src",
@@ -85,8 +88,11 @@ class HtmlPage:
 
     def base_url(self, page_url: str) -> str:
         """Return the URL that relative URLs on a page served from page_url resolve against."""
+        base_href = self.base_href or ""
+        if len(base_href) > _MAX_BASE_CHARS:
+            return page_url
         try:
-            return urllib.parse.urljoin(page_url, self.base_href or "")
+            return urllib.parse.urljoin(page_url, base_href)
         except ValueError:
             return page_url
 
@@ -111,7 +117,9 @@ class _PageParser(HTMLParser):
         super().__init__()
         self.page = HtmlPage()
         self._forms: list[tuple[str | None, PasswordForm]] = []  # With their IDs.
-        self._templates = 0  # Depth of <template>, whose content is not part of the page.
+        # For each open <template>, whether its content is left out of the page, and the
+        # form that was open before it. Forms do not reach into a shadow root.
+        self._templates: list[tuple[bool, int | None]] = []
         self._open_form: int | None = None  # Index of the form that is not closed yet.
         self._password_owners: list[int | str] = []  # Index or ID of the forms.
 
@@ -129,8 +137,10 @@ class _PageParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(reversed(attrs))  # The first of several equal names counts.
         if tag == "template":
-            self._templates += 1
-        elif self._templates:
+            is_shadow_root = (attributes.get("shadowrootmode") or "").lower() in ("open", "closed")
+            self._templates.append((self._is_inert or not is_shadow_root, self._open_form))
+            self._open_form = None
+        elif self._is_inert:
             pass
         elif tag == "form":
             self._open(attributes)
@@ -163,9 +173,14 @@ class _PageParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "template":
-            self._templates = max(0, self._templates - 1)
-        elif tag == "form" and not self._templates:
+            if self._templates:
+                _, self._open_form = self._templates.pop()
+        elif tag == "form" and not self._is_inert:
             self._open_form = None
+
+    @property
+    def _is_inert(self) -> bool:
+        return bool(self._templates) and self._templates[-1][0]
 
     def _open(self, attributes: dict[str, str | None]) -> None:
         if self._open_form is not None:
