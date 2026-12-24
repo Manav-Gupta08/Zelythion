@@ -35,6 +35,7 @@ from __future__ import annotations
 import re
 
 from zelythion.checks.base import OWASP_A02, OWASP_A04, BaseCheck, is_html_page
+from zelythion.checks.csp import allows_any_host, header_policies
 from zelythion.http_client import HttpResponse
 from zelythion.models import DetectionMethod, Finding, Severity
 
@@ -165,11 +166,19 @@ class MissingXFrameOptionsCheck(BaseCheck):
     def run(self, response: HttpResponse) -> list[Finding]:
         if not is_html_page(response):
             return []
-        if "frame-ancestors" in (response.header("content-security-policy") or "").lower():
+        ancestors = [
+            policy.directives["frame-ancestors"]
+            for policy in header_policies(response)
+            if "frame-ancestors" in policy.directives
+        ]
+        if any(not allows_any_host(sources) for sources in ancestors):
             return []
-        # Browsers ignore any other value, including the obsolete ALLOW-FROM.
+        # Browsers ignore any other value, including the obsolete ALLOW-FROM. They
+        # ignore the whole header if a policy has frame-ancestors.
         value = response.header("x-frame-options")
-        if value is not None and {v.strip().lower() for v in value.split(",")} <= _FRAME_OPTIONS:
+        if ancestors:
+            value = f"{value or '(absent)'}, overridden by frame-ancestors that allow any site"
+        elif value is not None and {v.strip().lower() for v in value.split(",")} <= _FRAME_OPTIONS:
             return []
 
         return [
@@ -178,14 +187,18 @@ class MissingXFrameOptionsCheck(BaseCheck):
                 title="Missing clickjacking protection (X-Frame-Options / CSP frame-ancestors)",
                 description=(
                     "The response has neither a valid X-Frame-Options header nor a CSP "
-                    "frame-ancestors directive. Without these controls, the page can be embedded "
-                    "in an iframe on an attacker-controlled site to perform clickjacking attacks, "
+                    "frame-ancestors directive that limits who can embed it. As a result, the page "
+                    "can be shown in an iframe on an attacker's site for clickjacking attacks, "
                     "where users are tricked into clicking UI elements they cannot see."
                 ),
                 severity=Severity.medium,
                 component="X-Frame-Options",
                 cwe_ids=[1021],
-                summary=("X-Frame-Options is absent or invalid, and CSP has no frame-ancestors."),
+                summary=(
+                    "The frame-ancestors directive of the CSP allows any site."
+                    if ancestors
+                    else "X-Frame-Options is absent or invalid, and CSP has no frame-ancestors."
+                ),
                 observed=f"X-Frame-Options: {value}" if value else _ABSENT,
                 expected="X-Frame-Options: DENY  or  CSP: frame-ancestors 'none'",
                 remediation=(

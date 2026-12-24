@@ -17,6 +17,10 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - JSON reports contain `rendered`. The schema version is now 1.3.
 - `HDR-008`: Content-Security-Policy that does not stop injected scripts.
 
+### Fixed
+
+- `HDR-003` no longer accepts `frame-ancestors *` as protection against clickjacking.
+
 ---
 
 ## [0.2.0] — 2026-12-24

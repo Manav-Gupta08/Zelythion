@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from zelythion.checks.csp import WeakCSPCheck
-from zelythion.checks.headers import MissingCSPCheck
+from zelythion.checks.headers import MissingCSPCheck, MissingXFrameOptionsCheck
 from zelythion.http_client import HttpResponse
 from zelythion.models import Finding, Severity
 
@@ -129,3 +129,24 @@ class TestSeveralPolicies:
 
     def test_sandbox_has_no_effect_in_a_meta_tag(self) -> None:
         assert len(_findings(meta="sandbox; script-src *")) == 1
+
+
+class TestFrameAncestors:
+    @pytest.mark.parametrize("csp", ["frame-ancestors *", "frame-ancestors 'self' https:"])
+    @pytest.mark.parametrize("frame_options", [None, "DENY"])
+    def test_allowing_any_site_is_no_protection(self, csp: str, frame_options: str | None) -> None:
+        headers = {"x-frame-options": frame_options} if frame_options else {}
+        findings = MissingXFrameOptionsCheck().run(_response(csp, headers=headers))
+        assert "allow any site" in (findings[0].evidence.observed_value or "")
+
+    @pytest.mark.parametrize(
+        "csp",
+        [
+            "frame-ancestors 'none'",
+            "frame-ancestors",
+            "frame-ancestors https://partner.example",
+            "frame-ancestors *, frame-ancestors 'self'",
+        ],
+    )
+    def test_limiting_who_can_embed_is_enough(self, csp: str) -> None:
+        assert MissingXFrameOptionsCheck().run(_response(csp)) == []
