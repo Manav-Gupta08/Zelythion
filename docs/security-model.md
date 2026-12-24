@@ -148,7 +148,7 @@ target is ever executed.
 
 | Rule | Behaviour |
 |------|-----------|
-| Network | The browser has no network access. Its proxy is a local port that refuses connections, and WebRTC may not bypass it |
+| Network | The browser has no network access. Its proxy is a local port that refuses connections, WebRTC may not bypass it, and hostnames are not resolved |
 | Requests of pages | Intercepted and sent by the scanner's HTTP client, so scope, address checks, redirects, rate, and budget apply |
 | Allowed requests | `GET` requests for scripts and data. Forms, beacons, frames, new windows, images, and downloads are blocked |
 | Login | Added by the HTTP client. Scripts cannot read the supplied headers or replace them |

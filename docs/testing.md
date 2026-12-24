@@ -87,7 +87,7 @@ mypy src/ tests/        # Type check in strict mode
 | **SSRF** | Loopback, private, link-local, and metadata addresses; decimal, octal, hexadecimal, and shortened IPv4; IPv4 inside IPv6; hostnames that resolve to unsafe addresses; addresses that change between lookups |
 | **Redirects** | Redirects out of scope, to other ports, or to metadata endpoints; chains over the limit; malformed `Location` headers |
 | **Login credentials** | Plain HTTP, redirects to other hosts, and a full scan of a site that repeats the credentials in several encodings |
-| **Page scripts** | WebSocket, WebRTC, preconnect, and worker traffic; requests that are not `GET` or not in scope; endless loops, reload loops, and polling |
+| **Page scripts** | WebSocket, WebRTC, preconnect, and worker traffic; hostname lookups; requests that are not `GET` or not in scope; endless loops, reload loops, and polling |
 | **Secret redaction** | Cookies, tokens in URLs, headers, and bodies; a full scan whose reports are searched for the planted secret |
 | **Report injection** | Markup in titles, URLs, headers, and evidence; `javascript:` links; terminal control characters |
 | **Resource limits** | Oversized and compressed responses, slow responses, link farms, and scan deadlines |

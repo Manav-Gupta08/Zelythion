@@ -12,7 +12,7 @@ ask for. Two layers keep every request under the scanner's control:
    requests for scripts and data are passed on.
 2. The browser itself has no network access. Its proxy is a local port that
    refuses connections, which also stops what interception does not see, such as
-   WebSocket, WebRTC, and preconnect traffic.
+   WebSocket, WebRTC, and preconnect traffic. It cannot resolve hostnames either.
 
 Each page gets a fresh browser context and a time limit. The browser's own sandbox
 stays enabled.
@@ -65,6 +65,8 @@ _BROWSER_CHANNELS: tuple[str | None, ...] = (None, "chrome", "msedge")
 # WebRTC would otherwise send UDP packets past the proxy. Chrome reads the second
 # flag and Playwright's headless Chromium the first, so both are needed.
 _BROWSER_ARGUMENTS = (
+    # Lookups do not go through the proxy, and could carry data in the hostname.
+    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
 )

@@ -9,6 +9,7 @@ in CI, where that would hide a broken setup.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import threading
@@ -200,10 +201,10 @@ class TestRequestsStayUnderControl:
 
     @pytest.mark.parametrize("channel", browser._BROWSER_CHANNELS)
     def test_page_has_no_network_access(
-        self, channel: str | None, monkeypatch: pytest.MonkeyPatch
+        self, channel: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """
-        Covers traffic that request interception does not see.
+        Covers traffic that request interception does not see, and hostname lookups.
 
         Browsers differ in the flags they obey, so each installed one is tested.
         """
@@ -217,6 +218,9 @@ class TestRequestsStayUnderControl:
             if browser._NOT_FOUND not in str(exc):
                 raise
             pytest.skip(f"browser {channel or 'chromium'} is not installed")
+        log = tmp_path / "network.json"
+        arguments = (*browser._BROWSER_ARGUMENTS, f"--log-net-log={log}")
+        monkeypatch.setattr(browser, "_BROWSER_ARGUMENTS", arguments)
         contacts: list[str] = []
         with (
             _canary(socket.SOCK_STREAM, contacts) as tcp,
@@ -243,6 +247,14 @@ class TestRequestsStayUnderControl:
               }},
               () => new Worker(URL.createObjectURL(new Blob(
                 ['new WebSocket("ws://127.0.0.1:{tcp}/")']))),
+              () => {{
+                const rules = document.createElement("script");
+                rules.type = "speculationrules";
+                rules.textContent = JSON.stringify({{prefetch: [{{
+                  source: "list", urls: ["https://secret.app.example/"], eagerness: "immediate",
+                }}]}});
+                document.head.append(rules);
+              }},
             ];
             for (const attempt of attempts) try {{ attempt(); }} catch (error) {{}}
             fetch("/api/slow");  // Keeps the page open for a moment.
@@ -252,6 +264,7 @@ class TestRequestsStayUnderControl:
         assert "/api/slow" in site.paths
         assert result.stats.pages_discovered == 1
         assert contacts == []
+        assert all("~notfound" in host for host in _hostname_lookups(log))
 
 
 class TestHostilePages:
@@ -365,6 +378,14 @@ class TestRenderer:
             assert not first.is_connected()
             assert renderer.render([client.get(f"{TARGET}x")]) == {}
             assert renderer._browser is not first
+
+
+def _hostname_lookups(log: Path) -> list[str]:
+    """Return the hosts that the browser tried to resolve, from its network log."""
+    entries = json.loads(log.read_text())
+    lookup = entries["constants"]["logEventTypes"]["HOST_RESOLVER_MANAGER_REQUEST"]
+    params = [entry.get("params", {}) for entry in entries["events"] if entry["type"] == lookup]
+    return [str(values["host"]) for values in params if "host" in values]
 
 
 class _canary:  # noqa: N801  (used like a function)

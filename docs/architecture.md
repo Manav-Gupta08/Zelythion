@@ -154,7 +154,7 @@ A browser resolves names, follows redirects, and opens connections by its own ru
 could reach the network, a page could get around the scope, the address checks, and the
 request budget. Intercepting its requests is not enough, because WebSocket, WebRTC, and
 preconnect traffic is not intercepted. The browser is therefore given a proxy that refuses
-every connection, and the scanner fetches what pages need.
+every connection, it cannot resolve hostnames, and the scanner fetches what pages need.
 
 ### Why does the browser add to a page instead of replacing it?
 Scripts also remove elements. A check that looks only at the final page would miss an
