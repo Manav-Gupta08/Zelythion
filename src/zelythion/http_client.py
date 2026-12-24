@@ -1,93 +1,66 @@
 """
-Zelythion bounded HTTP client — with redirect scope validation.
+Zelythion bounded HTTP client.
 
 This is the single point of contact for all outbound HTTP traffic during a scan.
-Every request — including redirects — passes through scope validation and safety
-checks before being sent.
+Every request, including each redirect hop, passes through the same controls.
 
 Safety properties guaranteed by this client:
 
-1. Scope enforcement   — every URL is validated against ScopeSpec before sending.
-2. TLS verification    — certificate verification is ON by default; turning it off
-                          requires an explicit lab_mode flag.
-3. Redirect safety     — each redirect hop is scope-validated; out-of-scope
-                          destinations raise RedirectOutOfScopeError.
-4. Response size cap   — body reading stops at max_response_size to prevent
-                          memory exhaustion from oversized or compressed responses.
-5. Timeouts            — both connect and read timeouts are enforced; stalled
-                          connections never block the scan indefinitely.
-6. Sensitive redaction — Authorization, Cookie, and Set-Cookie headers are
-                          stripped from evidence/logs before leaving this module.
-7. Concurrency limit   — a threading.Semaphore caps simultaneous connections.
-8. Rate limiting       — a token-bucket enforces requests_per_second.
-
-This client does NOT perform DNS resolution or connection-time IP validation
-itself — those are enforced by the OS/TLS stack. The scope validator catches
-literal private IPs and blocked hostnames before any socket is opened.
-Future work: use a custom transport with connection-time IP revalidation.
+1. Scope enforcement:   every URL is validated against ScopeSpec before sending.
+2. Address validation:  connections only go to resolved addresses that passed
+                        validation (see zelythion.transport).
+3. TLS verification:    ON by default; ScanConfig only allows turning it off in
+                        lab mode.
+4. Redirect safety:     out-of-scope destinations raise RedirectOutOfScopeError.
+5. Response size cap:   bodies are streamed, and reading stops as soon as the
+                        decompressed size passes max_response_size.
+6. Timeouts:            connect, read, and total body time are all bounded.
+7. Redaction:           cookie values and other sensitive headers are redacted
+                        before a response leaves this module.
+8. Concurrency limit:   a semaphore caps simultaneous requests.
+9. Rate limiting:       a token bucket enforces requests_per_second.
+10. Request budget:     max_requests is a hard ceiling that includes redirects.
 """
 
 from __future__ import annotations
 
 import logging
+import ssl
 import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from functools import cached_property
 
 import httpx
 
+from zelythion import __version__
 from zelythion.config import ScanConfig
 from zelythion.errors import (
     ConnectionError,
     DecompressionError,
     HttpClientError,
     RedirectOutOfScopeError,
+    RequestBudgetExceededError,
     RequestTimeoutError,
     ResponseSizeError,
+    ScopeError,
     TlsError,
     TooManyRedirectsError,
+    ZelythionError,
 )
+from zelythion.page import HtmlPage, parse_html
 from zelythion.scope import ScopeSpec, ScopeValidator
-
-if TYPE_CHECKING:
-    pass
+from zelythion.transport import AddressPinningTransport, is_tls_failure
+from zelythion.utils import display_url, redact_headers, redact_set_cookie
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
+# Transparent about being a scanner, so that operators can identify the traffic.
+USER_AGENT = f"Zelythion/{__version__} (security scanner; authorized use only)"
 
-# Headers whose values must never appear in evidence, logs, or reports.
-SENSITIVE_REQUEST_HEADERS: frozenset[str] = frozenset(
-    {
-        "authorization",
-        "proxy-authorization",
-        "cookie",
-        "x-api-key",
-        "x-auth-token",
-        "x-access-token",
-        "x-csrf-token",
-        "api-key",
-        "token",
-        "secret",
-    }
-)
-
-SENSITIVE_RESPONSE_HEADERS: frozenset[str] = frozenset(
-    {
-        "set-cookie",
-        "www-authenticate",
-        "proxy-authenticate",
-    }
-)
-
-REDACTED_MARKER = "[REDACTED]"
-
-# Default User-Agent — transparent about being a scanner.
-DEFAULT_USER_AGENT = "Zelythion-Scanner/0.1 (security scanner; authorized use only)"
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 # ---------------------------------------------------------------------------
@@ -95,15 +68,31 @@ DEFAULT_USER_AGENT = "Zelythion-Scanner/0.1 (security scanner; authorized use on
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class SetCookie:
+    """A Set-Cookie header with its value redacted, and the URL that sent it."""
+
+    url: str
+    header: str
+
+
+@dataclass(frozen=True)
+class TlsInfo:
+    """Properties of the TLS connection a response arrived on."""
+
+    certificate_expires_at: datetime | None
+    """Certificate expiry, or None if the certificate was not verified."""
+
+
 @dataclass
 class HttpResponse:
     """
     Sanitized HTTP response returned by BoundedHttpClient.
 
-    Response headers and body are already processed:
-    - Body is truncated at max_response_size.
-    - Sensitive headers are redacted.
-    - Redirect chain is recorded.
+    - Header names are lowercase, and sensitive header values are redacted.
+    - set_cookies has one entry per Set-Cookie header, including those sent by
+      redirects on the way to this response.
+    - redirect_chain lists the URLs that redirected here, oldest first.
     """
 
     url: str
@@ -111,18 +100,28 @@ class HttpResponse:
     headers: dict[str, str]
     body: bytes
     redirect_chain: list[str] = field(default_factory=list)
+    set_cookies: list[SetCookie] = field(default_factory=list)
     elapsed_ms: float = 0.0
-    timed_out: bool = False
+    tls: TlsInfo | None = None
 
-    @property
+    @cached_property
     def text(self) -> str:
-        """Decode body as UTF-8, replacing undecodable bytes."""
+        """The body decoded as UTF-8, replacing undecodable bytes."""
         return self.body.decode("utf-8", errors="replace")
+
+    @cached_property
+    def page(self) -> HtmlPage:
+        """The body parsed as HTML."""
+        return parse_html(self.text)
 
     @property
     def content_type(self) -> str:
         """Return the Content-Type header value (lowercase, stripped)."""
         return self.headers.get("content-type", "").lower().strip()
+
+    @property
+    def is_https(self) -> bool:
+        return self.url.startswith("https://")
 
     def is_html(self) -> bool:
         return "text/html" in self.content_type
@@ -141,33 +140,28 @@ class _TokenBucket:
     """
     Thread-safe token-bucket rate limiter.
 
-    Allows up to `rate` tokens per second. Each HTTP request consumes one token.
-    If no tokens are available, the caller blocks until one is replenished.
+    Allows bursts of up to one second's worth of requests, then `rate` requests
+    per second. The balance may go negative: each waiting caller reserves its
+    token up front, so concurrent callers queue instead of sharing one token.
     """
 
     def __init__(self, rate: float) -> None:
-        self._rate = rate  # tokens per second
-        self._tokens = rate
+        self._rate = rate
+        self._capacity = max(1.0, rate)
+        self._tokens = self._capacity
         self._last_refill = time.monotonic()
         self._lock = threading.Lock()
 
     def consume(self) -> None:
-        """Block until a token is available, then consume it."""
+        """Take one token, sleeping until it has been earned."""
         with self._lock:
             now = time.monotonic()
-            elapsed = now - self._last_refill
-            self._tokens = min(self._rate, self._tokens + elapsed * self._rate)
+            earned = (now - self._last_refill) * self._rate
+            self._tokens = min(self._capacity, self._tokens + earned) - 1.0
             self._last_refill = now
-
-            if self._tokens >= 1.0:
-                self._tokens -= 1.0
-                return
-            wait_time = (1.0 - self._tokens) / self._rate
-
-        time.sleep(wait_time)
-
-        with self._lock:
-            self._tokens = max(0.0, self._tokens - 1.0)
+            wait_time = -self._tokens / self._rate
+        if wait_time > 0:
+            time.sleep(wait_time)
 
 
 # ---------------------------------------------------------------------------
@@ -177,25 +171,26 @@ class _TokenBucket:
 
 class BoundedHttpClient:
     """
-    Synchronous HTTP client with enforced safety boundaries.
+    Synchronous, thread-safe HTTP client with enforced safety boundaries.
 
     Instantiate once per scan. Call `.get()` for each URL.
     Call `.close()` (or use as a context manager) when done.
 
-    All outbound requests go through:
-      1. URL scope validation (ScopeValidator).
-      2. Concurrency semaphore acquisition.
-      3. Rate-limiter token consumption.
-      4. httpx request with connect + read timeouts.
-      5. Redirect chain scope validation (each hop).
-      6. Response body reading with size cap.
-      7. Sensitive header redaction before returning.
+    Args:
+        config: Limits and timeouts to enforce.
+        scope: Hosts and ports that may be contacted.
+        transport: Replaces the network layer, for testing.
     """
 
-    def __init__(self, config: ScanConfig, scope: ScopeSpec) -> None:
+    def __init__(
+        self,
+        config: ScanConfig,
+        scope: ScopeSpec,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self._config = config
         self._scope = scope
-        self._validator = ScopeValidator()
+        self._validator = ScopeValidator(lab_mode=config.lab_mode)
 
         self._semaphore = threading.Semaphore(config.max_concurrency)
         self._rate_limiter = _TokenBucket(rate=config.requests_per_second)
@@ -203,28 +198,30 @@ class BoundedHttpClient:
         self._request_count = 0
         self._count_lock = threading.Lock()
 
-        timeout = httpx.Timeout(
-            connect=config.connect_timeout,
-            read=config.timeout,
-            write=config.timeout,
-            pool=config.connect_timeout,
-        )
+        if transport is None:
+            transport = AddressPinningTransport(
+                inner=httpx.HTTPTransport(
+                    verify=config.verify_tls,
+                    limits=httpx.Limits(
+                        max_connections=config.max_concurrency,
+                        max_keepalive_connections=config.max_concurrency,
+                    ),
+                ),
+                validator=self._validator,
+            )
 
         self._client = httpx.Client(
-            verify=config.verify_tls,
-            timeout=timeout,
-            follow_redirects=False,  # We handle redirects manually for scope checking.
-            max_redirects=0,
-            headers={"User-Agent": DEFAULT_USER_AGENT},
-            limits=httpx.Limits(
-                max_connections=config.max_concurrency,
-                max_keepalive_connections=config.max_concurrency,
-            ),
+            transport=transport,
+            timeout=httpx.Timeout(config.timeout, connect=config.connect_timeout),
+            follow_redirects=False,  # Redirects are followed here, with scope checks.
+            trust_env=False,
+            headers={
+                "User-Agent": USER_AGENT,
+                # Leaves out brotli and zstd, whose compression ratios would let a
+                # single network read expand to gigabytes.
+                "Accept-Encoding": "gzip, deflate",
+            },
         )
-
-    # ------------------------------------------------------------------
-    # Context manager
-    # ------------------------------------------------------------------
 
     def __enter__(self) -> BoundedHttpClient:
         return self
@@ -241,215 +238,171 @@ class BoundedHttpClient:
 
     @property
     def request_count(self) -> int:
-        """Total requests sent so far in this scan."""
+        """Total requests sent so far in this scan, including redirects."""
         with self._count_lock:
             return self._request_count
 
-    def get(
-        self,
-        url: str,
-        *,
-        extra_headers: dict[str, str] | None = None,
-    ) -> HttpResponse:
+    def get(self, url: str, *, follow_redirects: bool | None = None) -> HttpResponse:
         """
         Perform a scope-validated, bounded GET request.
 
         Args:
-            url: Target URL. Must be in scope.
-            extra_headers: Optional additional request headers.
-
-        Returns:
-            HttpResponse with sanitized headers and truncated body.
+            url: URL to fetch. Must be in scope.
+            follow_redirects: Overrides ScanConfig.follow_redirects.
 
         Raises:
-            ScopeError: URL is outside the authorized scope.
-            RequestTimeoutError: Connect or read timeout.
-            TlsError: TLS verification failure.
-            ResponseSizeError: Response body exceeded max_response_size.
+            ScopeError: The URL is outside the authorized scope, or its host
+                resolves to an unsafe address.
             RedirectOutOfScopeError: A redirect hop is outside scope.
             TooManyRedirectsError: More redirects than max_redirects.
-            ConnectionError: TCP connection failed.
+            RequestBudgetExceededError: max_requests has been reached.
+            RequestTimeoutError: The request exceeded a timeout.
+            TlsError: TLS handshake or certificate verification failed.
+            ConnectionError: The connection could not be established.
+            ResponseSizeError: The body exceeded max_response_size.
+            DecompressionError: The body could not be decompressed.
+            HttpClientError: Any other transport or protocol failure.
         """
-        # Step 1 — scope validation (raises ScopeError if out of scope)
-        validated_url = self._validator.validate_url_in_scope(url, self._scope)
+        if follow_redirects is None:
+            follow_redirects = self._config.follow_redirects
 
-        # Step 2 — request budget
-        self._check_request_budget()
+        current_url = self._validator.validate_url_in_scope(url, self._scope)
+        redirect_chain: list[str] = []
+        set_cookies: list[SetCookie] = []
 
-        # Step 3 — concurrency + rate limiting
-        self._semaphore.acquire()
-        try:
-            self._rate_limiter.consume()
-            return self._send_with_redirect_follow(validated_url, extra_headers or {})
-        finally:
-            self._semaphore.release()
+        with self._semaphore:
+            while True:
+                response, location = self._send(current_url)
+                set_cookies.extend(response.set_cookies)
+
+                if not follow_redirects or response.status_code not in _REDIRECT_STATUSES:
+                    response.redirect_chain = redirect_chain
+                    response.set_cookies = set_cookies
+                    return response
+
+                redirect_chain.append(current_url)
+                if len(redirect_chain) > self._config.max_redirects:
+                    raise TooManyRedirectsError(
+                        f"Exceeded max_redirects={self._config.max_redirects} "
+                        f"following {display_url(url)}"
+                    )
+                current_url = self._validate_redirect(current_url, location)
 
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
 
-    def _check_request_budget(self) -> None:
+    def _validate_redirect(self, source: str, location: str) -> str:
+        """Resolve a Location header against its source and check it is in scope."""
+        if not location:
+            raise HttpClientError(f"Redirect from {display_url(source)} has no Location header.")
+        try:
+            destination = urllib.parse.urljoin(source, location)
+        except ValueError as exc:
+            raise HttpClientError(
+                f"Redirect from {display_url(source)} has an invalid Location: {exc}"
+            ) from exc
+
+        logger.debug("Redirect: %s -> %s", display_url(source), display_url(destination))
+        try:
+            return self._validator.validate_url_in_scope(destination, self._scope)
+        except ScopeError as exc:
+            raise RedirectOutOfScopeError(
+                f"Redirect from {display_url(source)} was not followed: {exc}"
+            ) from exc
+
+    def _reserve_request(self) -> None:
+        """Count a request against the budget before it is sent."""
         with self._count_lock:
             if self._request_count >= self._config.max_requests:
-                raise HttpClientError(
+                raise RequestBudgetExceededError(
                     f"Request budget exhausted: max_requests={self._config.max_requests} reached."
                 )
-
-    def _increment_count(self) -> None:
-        with self._count_lock:
             self._request_count += 1
 
-    def _send_with_redirect_follow(
-        self,
-        url: str,
-        extra_headers: dict[str, str],
-    ) -> HttpResponse:
+    def _send(self, url: str) -> tuple[HttpResponse, str]:
         """
-        Send a GET request and manually follow redirects, validating each hop.
+        Send one GET request and read the response, mapping httpx exceptions.
+
+        Returns the sanitized response and the unredacted Location header, which
+        is needed to follow a redirect but must not end up in evidence.
         """
-        redirect_chain: list[str] = []
-        current_url = url
-        hops = 0
-        start = time.monotonic()
+        self._reserve_request()
+        self._rate_limiter.consume()
 
-        while True:
-            if hops > self._config.max_redirects:
-                raise TooManyRedirectsError(
-                    f"Exceeded max_redirects={self._config.max_redirects} following {url}"
-                )
-
-            response = self._send_single(current_url, extra_headers)
-            self._increment_count()
-            elapsed_ms = (time.monotonic() - start) * 1000.0
-
-            if response.status_code not in (301, 302, 303, 307, 308):
-                body = self._read_body(response)
-                return HttpResponse(
-                    url=current_url,
-                    status_code=response.status_code,
-                    headers=_redact_response_headers(dict(response.headers)),
-                    body=body,
-                    redirect_chain=redirect_chain,
-                    elapsed_ms=elapsed_ms,
-                )
-
-            # --- Redirect handling ---
-            location = response.headers.get("location", "").strip()
-            if not location:
-                raise HttpClientError(
-                    f"Redirect response {response.status_code} from {current_url!r} "
-                    "has no Location header."
-                )
-
-            # Resolve relative redirects correctly via urljoin.
-            # urljoin handles: absolute URLs, absolute paths (/path), and
-            # relative paths (../other) all correctly.
-            resolved = urllib.parse.urljoin(current_url, location)
-
-            # Strip fragment — fragments are client-side only and must not
-            # be forwarded in requests.
-            resolved = urllib.parse.urldefrag(resolved).url
-
-            redirect_chain.append(current_url)
-            logger.debug(
-                "Redirect hop %d: %s -> %s (HTTP %s)",
-                hops + 1,
-                current_url,
-                resolved,
-                response.status_code,
-            )
-
-            # Scope-validate the redirect destination.
-            try:
-                validated_redirect = self._validator.validate_url_in_scope(resolved, self._scope)
-            except Exception as exc:
-                raise RedirectOutOfScopeError(
-                    f"Redirect from {current_url!r} → {resolved!r} is outside "
-                    f"authorized scope: {exc}"
-                ) from exc
-
-            logger.debug("Redirect %d: %s → %s", hops + 1, current_url, validated_redirect)
-            current_url = validated_redirect
-            hops += 1
-
-    def _send_single(
-        self,
-        url: str,
-        extra_headers: dict[str, str],
-    ) -> httpx.Response:
-        """Send a single HTTP GET without following redirects. Maps httpx exceptions."""
+        target = display_url(url)
+        started = time.monotonic()
         try:
-            response = self._client.get(url, headers=extra_headers)
-            return response
+            with self._client.stream("GET", url) as response:
+                tls = _tls_info(response)
+                body = self._read_body(response, target)
+        except ZelythionError:
+            raise
         except httpx.TimeoutException as exc:
-            raise RequestTimeoutError(
-                f"Request to {url!r} timed out ({self._config.timeout}s): {exc}"
-            ) from exc
-        except httpx.ConnectError as exc:
-            raise ConnectionError(f"Could not connect to {url!r}: {exc}") from exc
-        except httpx.RemoteProtocolError as exc:
-            raise HttpClientError(f"Protocol error from {url!r}: {exc}") from exc
+            raise RequestTimeoutError(f"Request to {target} timed out: {exc}") from exc
         except httpx.DecodingError as exc:
-            raise DecompressionError(f"Decompression error for {url!r}: {exc}") from exc
-        except httpx.TooManyRedirects as exc:
-            raise TooManyRedirectsError(str(exc)) from exc
-        except httpx.HTTPStatusError as exc:
-            raise HttpClientError(str(exc)) from exc
+            raise DecompressionError(f"Could not decompress {target}: {exc}") from exc
+        except httpx.TransportError as exc:
+            if is_tls_failure(exc):
+                raise TlsError(f"TLS error for {target}: {exc}") from exc
+            if isinstance(exc, httpx.ConnectError):
+                raise ConnectionError(f"Could not connect to {target}: {exc}") from exc
+            raise HttpClientError(f"Request to {target} failed: {exc}") from exc
         except Exception as exc:
-            # Re-raise TLS errors with a clear label.
-            exc_name = type(exc).__name__.lower()
-            if "ssl" in exc_name or "tls" in exc_name or "cert" in exc_name:
-                raise TlsError(f"TLS error for {url!r}: {exc}") from exc
-            raise HttpClientError(f"Unexpected error for {url!r}: {exc}") from exc
+            raise HttpClientError(
+                f"Request to {target} failed: {type(exc).__name__}: {exc}"
+            ) from exc
 
-    def _read_body(self, response: httpx.Response) -> bytes:
+        sanitized = HttpResponse(
+            url=url,
+            status_code=response.status_code,
+            headers=redact_headers(response.headers),
+            body=body,
+            set_cookies=[
+                SetCookie(url, redact_set_cookie(header))
+                for header in response.headers.get_list("set-cookie")
+            ],
+            elapsed_ms=(time.monotonic() - started) * 1000.0,
+            tls=tls,
+        )
+        return sanitized, response.headers.get("location", "").strip()
+
+    def _read_body(self, response: httpx.Response, target: str) -> bytes:
         """
-        Read the response body up to max_response_size bytes.
+        Stream the decompressed body, enforcing the size cap and a total time limit.
 
-        Raises ResponseSizeError if the server sends more data than allowed.
+        The read timeout alone is not enough: it restarts with every chunk, so a
+        server sending one byte at a time could hold the connection open forever.
         """
         max_size = self._config.max_response_size
-        chunks: list[bytes] = []
-        total = 0
+        deadline = time.monotonic() + self._config.timeout
+        body = bytearray()
 
-        try:
-            for chunk in response.iter_bytes(chunk_size=8192):
-                total += len(chunk)
-                if total > max_size:
-                    raise ResponseSizeError(
-                        f"Response body exceeds max_response_size "
-                        f"({max_size} bytes) for {response.url}"
-                    )
-                chunks.append(chunk)
-        except ResponseSizeError:
-            raise
-        except Exception as exc:
-            raise DecompressionError(f"Error reading response body: {exc}") from exc
-
-        return b"".join(chunks)
+        for chunk in response.iter_bytes():
+            body += chunk
+            if len(body) > max_size:
+                raise ResponseSizeError(
+                    f"Response body exceeds max_response_size ({max_size} bytes) for {target}"
+                )
+            if time.monotonic() > deadline:
+                raise RequestTimeoutError(
+                    f"Response from {target} was not complete after {self._config.timeout:g}s"
+                )
+        return bytes(body)
 
 
-# ---------------------------------------------------------------------------
-# Header redaction utilities (public — used by checks and reporting)
-# ---------------------------------------------------------------------------
-
-
-def redact_request_headers(headers: dict[str, str]) -> dict[str, str]:
-    """
-    Return a copy of the headers dict with sensitive values replaced by REDACTED_MARKER.
-
-    The header names are preserved (lowercased) so that the absence of a header
-    remains detectable in evidence.
-    """
-    return {
-        k.lower(): (REDACTED_MARKER if k.lower() in SENSITIVE_REQUEST_HEADERS else v)
-        for k, v in headers.items()
-    }
-
-
-def _redact_response_headers(headers: dict[str, str]) -> dict[str, str]:
-    """Redact sensitive response headers (e.g. Set-Cookie values)."""
-    return {
-        k.lower(): (REDACTED_MARKER if k.lower() in SENSITIVE_RESPONSE_HEADERS else v)
-        for k, v in headers.items()
-    }
+def _tls_info(response: httpx.Response) -> TlsInfo | None:
+    """Read the certificate expiry from an open connection."""
+    stream = response.extensions.get("network_stream")
+    ssl_object = stream.get_extra_info("ssl_object") if stream is not None else None
+    if ssl_object is None:
+        return None
+    # Empty when verification is off, because the certificate is then unchecked.
+    not_after = (ssl_object.getpeercert() or {}).get("notAfter")
+    return TlsInfo(
+        certificate_expires_at=(
+            datetime.fromtimestamp(ssl.cert_time_to_seconds(not_after), tz=UTC)
+            if not_after
+            else None
+        ),
+    )

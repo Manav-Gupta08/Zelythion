@@ -18,20 +18,35 @@ Tests verify:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import gzip
+import ssl
+import threading
+from collections.abc import Callable, Iterator
 
 import httpx
 import pytest
 
+from zelythion import http_client
 from zelythion.config import ScanConfig
 from zelythion.errors import (
+    ConnectionError,
+    DecompressionError,
     HttpClientError,
     RedirectOutOfScopeError,
+    RequestBudgetExceededError,
+    RequestTimeoutError,
     ResponseSizeError,
+    TlsError,
     TooManyRedirectsError,
 )
-from zelythion.http_client import BoundedHttpClient, redact_request_headers
+from zelythion.http_client import BoundedHttpClient, SetCookie, _TokenBucket
 from zelythion.scope import ScopeSpec, ScopeValidator
+from zelythion.utils import (
+    is_sensitive_header,
+    redact_headers,
+    redact_url_query_params,
+    safe_excerpt,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -55,15 +70,7 @@ def _make_client(
         requests_per_second=requests_per_second,
     )
     scope = ScopeValidator().build_scope_from_target(target)
-    client = BoundedHttpClient(config=config, scope=scope)
-    # Inject mock transport directly.
-    client._client = httpx.Client(
-        transport=transport,
-        verify=False,
-        follow_redirects=False,
-        max_redirects=0,
-    )
-    return client, scope
+    return BoundedHttpClient(config=config, scope=scope, transport=transport), scope
 
 
 HandlerFn = Callable[[httpx.Request], httpx.Response]
@@ -347,18 +354,18 @@ class TestHeaderRedaction:
             "Authorization": "Bearer supersecret",
             "Content-Type": "application/json",
         }
-        redacted = redact_request_headers(headers)
+        redacted = redact_headers(headers)
         assert redacted["authorization"] == "[REDACTED]"
         assert redacted["content-type"] == "application/json"
 
     def test_cookie_header_redacted(self) -> None:
         headers = {"Cookie": "session=abc123; csrf=xyz"}
-        redacted = redact_request_headers(headers)
+        redacted = redact_headers(headers)
         assert redacted["cookie"] == "[REDACTED]"
 
     def test_non_sensitive_headers_preserved(self) -> None:
         headers = {"Accept": "text/html", "X-Custom": "visible"}
-        redacted = redact_request_headers(headers)
+        redacted = redact_headers(headers)
         assert redacted["accept"] == "text/html"
         assert redacted["x-custom"] == "visible"
 
@@ -375,3 +382,295 @@ class TestHeaderRedaction:
             resp = client.get("https://example.com/")
 
         assert resp.headers.get("set-cookie") == "[REDACTED]"
+
+
+# ---------------------------------------------------------------------------
+# Redaction utility tests
+# ---------------------------------------------------------------------------
+
+
+class TestRedactionUtils:
+    def test_sensitive_query_param_redacted(self) -> None:
+        url = redact_url_query_params("https://example.com/login?token=secret&page=1")
+        assert "REDACTED" in url
+        assert "page=1" in url
+        assert "secret" not in url
+
+    def test_non_sensitive_params_preserved(self) -> None:
+        url = redact_url_query_params("https://example.com/?q=search&sort=asc")
+        assert "q=search" in url
+        assert "sort=asc" in url
+
+    def test_url_without_params_unchanged(self) -> None:
+        url = redact_url_query_params("https://example.com/page")
+        assert url == "https://example.com/page"
+
+    def test_bearer_token_redacted_in_body(self) -> None:
+        text = "HTTP/1.1 200 OK\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.sig"
+        result = safe_excerpt(text)
+        assert "eyJhbGciOiJIUzI1NiJ9" not in result
+
+    def test_body_truncated_at_max_length(self) -> None:
+        text = "A" * 5000
+        result = safe_excerpt(text, max_length=100)
+        assert len(result) <= 100
+
+    def test_is_sensitive_header_true(self) -> None:
+        assert is_sensitive_header("Authorization")
+        assert is_sensitive_header("COOKIE")
+        assert is_sensitive_header("set-cookie")
+
+    def test_is_sensitive_header_false(self) -> None:
+        assert not is_sensitive_header("Content-Type")
+        assert not is_sensitive_header("X-Frame-Options")
+
+
+# ---------------------------------------------------------------------------
+# Streaming limits
+# ---------------------------------------------------------------------------
+
+
+class _ChunkStream(httpx.SyncByteStream):
+    """Response body that counts how many chunks were pulled from it."""
+
+    def __init__(self, chunk: bytes, count: int, on_chunk: Callable[[], None] | None = None):
+        self._chunk = chunk
+        self._count = count
+        self._on_chunk = on_chunk
+        self.pulled = 0
+
+    def __iter__(self) -> Iterator[bytes]:
+        for _ in range(self._count):
+            self.pulled += 1
+            if self._on_chunk:
+                self._on_chunk()
+            yield self._chunk
+
+
+class _FakeClock:
+    """Stands in for the time module, so that no test has to wait."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture()
+def clock(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
+    fake = _FakeClock()
+    monkeypatch.setattr(http_client, "time", fake)
+    return fake
+
+
+class TestStreamingLimits:
+    def test_reading_stops_once_the_size_cap_is_passed(self) -> None:
+        stream = _ChunkStream(b"x" * 1024, count=10_000)
+        client, _ = _make_client(
+            _transport(lambda req: httpx.Response(200, stream=stream)), max_response_size=4096
+        )
+        with client, pytest.raises(ResponseSizeError):
+            client.get("https://example.com/")
+        assert stream.pulled == 5
+
+    def test_size_cap_applies_to_decompressed_bytes(self) -> None:
+        body = gzip.compress(b"\0" * 1_000_000)
+        assert len(body) < 4096
+        client, _ = _make_client(
+            _transport(
+                lambda req: httpx.Response(200, headers={"content-encoding": "gzip"}, content=body)
+            ),
+            max_response_size=4096,
+        )
+        with client, pytest.raises(ResponseSizeError):
+            client.get("https://example.com/")
+
+    def test_slow_drip_response_times_out(self, clock: _FakeClock) -> None:
+        def wait() -> None:
+            clock.now += 3.0  # Well within the 10 second read timeout each time.
+
+        stream = _ChunkStream(b"x", count=1000, on_chunk=wait)
+        client, _ = _make_client(_transport(lambda req: httpx.Response(200, stream=stream)))
+        with client, pytest.raises(RequestTimeoutError):
+            client.get("https://example.com/")
+        assert stream.pulled == 4
+
+    def test_corrupt_compression_reported(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            stream = _ChunkStream(b"not gzip", count=1)
+            return httpx.Response(200, headers={"content-encoding": "gzip"}, stream=stream)
+
+        client, _ = _make_client(_transport(handler))
+        with client, pytest.raises(DecompressionError):
+            client.get("https://example.com/")
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting and budget
+# ---------------------------------------------------------------------------
+
+
+class TestRateLimiter:
+    def test_burst_then_steady_rate(self, clock: _FakeClock) -> None:
+        bucket = _TokenBucket(rate=5.0)
+        for _ in range(25):
+            bucket.consume()
+        # 5 requests in the initial burst, then 20 at 5 per second.
+        assert clock.now - 1000.0 == pytest.approx(4.0)
+
+    def test_slow_rate_does_not_delay_the_first_request(self, clock: _FakeClock) -> None:
+        bucket = _TokenBucket(rate=0.1)
+        bucket.consume()
+        assert clock.sleeps == []
+        bucket.consume()
+        assert clock.sleeps == [pytest.approx(10.0)]
+
+    def test_idle_time_does_not_build_up_a_larger_burst(self, clock: _FakeClock) -> None:
+        bucket = _TokenBucket(rate=2.0)
+        clock.now += 3600
+        for _ in range(3):
+            bucket.consume()
+        assert clock.sleeps == [pytest.approx(0.5)]
+
+    def test_concurrent_callers_each_reserve_a_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sleeps: list[float] = []
+        monkeypatch.setattr("zelythion.http_client.time.sleep", sleeps.append)
+        bucket = _TokenBucket(rate=1.0)
+        threads = [threading.Thread(target=bucket.consume) for _ in range(5)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(round(s) for s in sleeps) == [1, 2, 3, 4]
+
+
+class TestBudgetCountsEveryRequest:
+    def test_redirects_count_against_the_budget(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(302, headers={"location": f"{req.url.path}x"})
+
+        client, _ = _make_client(_transport(handler), max_requests=3, max_redirects=10)
+        with client, pytest.raises(RequestBudgetExceededError):
+            client.get("https://example.com/a")
+        assert client.request_count == 3
+
+    def test_failed_requests_count_against_the_budget(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused")
+
+        client, _ = _make_client(_transport(handler), max_requests=1)
+        with client:
+            with pytest.raises(ConnectionError):
+                client.get("https://example.com/")
+            with pytest.raises(RequestBudgetExceededError):
+                client.get("https://example.com/")
+
+
+# ---------------------------------------------------------------------------
+# Error classification
+# ---------------------------------------------------------------------------
+
+
+class TestErrorMapping:
+    @pytest.mark.parametrize(
+        ("raised", "expected"),
+        [
+            (httpx.ReadTimeout("slow"), RequestTimeoutError),
+            (httpx.ConnectTimeout("slow"), RequestTimeoutError),
+            (httpx.ConnectError("refused"), ConnectionError),
+            (httpx.RemoteProtocolError("garbage"), HttpClientError),
+            (RuntimeError("unexpected"), HttpClientError),
+        ],
+    )
+    def test_transport_errors_mapped(
+        self, raised: Exception, expected: type[HttpClientError]
+    ) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            raise raised
+
+        client, _ = _make_client(_transport(handler))
+        with client, pytest.raises(expected) as error:
+            client.get("https://example.com/?token=SUPERSECRET")
+        assert type(error.value) is expected
+        assert "SUPERSECRET" not in str(error.value)
+
+    def test_certificate_failure_is_a_tls_error(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("failed") from ssl.SSLCertVerificationError("expired")
+
+        client, _ = _make_client(_transport(handler))
+        with client, pytest.raises(TlsError):
+            client.get("https://example.com/")
+
+
+# ---------------------------------------------------------------------------
+# Cookies and redirects
+# ---------------------------------------------------------------------------
+
+
+class TestCookiesAndRedirects:
+    def test_every_set_cookie_header_kept_separately_without_values(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers=[
+                    ("set-cookie", "sid=SECRET1; Expires=Wed, 21 Oct 2065 07:28:00 GMT"),
+                    ("set-cookie", "theme=SECRET2; Secure"),
+                ],
+            )
+
+        client, _ = _make_client(_transport(handler))
+        with client:
+            response = client.get("https://example.com/")
+        assert response.set_cookies == [
+            SetCookie(
+                "https://example.com/", "sid=[REDACTED]; Expires=Wed, 21 Oct 2065 07:28:00 GMT"
+            ),
+            SetCookie("https://example.com/", "theme=[REDACTED]; Secure"),
+        ]
+
+    def test_cookies_from_redirect_hops_included(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/":
+                return httpx.Response(302, headers={"location": "/en", "set-cookie": "sid=x"})
+            return httpx.Response(200)
+
+        client, _ = _make_client(_transport(handler))
+        with client:
+            response = client.get("https://example.com/")
+        assert response.url == "https://example.com/en"
+        assert response.set_cookies == [SetCookie("https://example.com/", "sid=[REDACTED]")]
+
+    def test_token_in_redirect_followed_intact_but_hidden_from_evidence(self) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path == "/":
+                return httpx.Response(302, headers={"location": "/cb?token=abc123"})
+            assert req.url.params["token"] == "abc123"
+            return httpx.Response(200)
+
+        client, _ = _make_client(_transport(handler))
+        with client:
+            assert client.get("https://example.com/").status_code == 200
+            unfollowed = client.get("https://example.com/", follow_redirects=False)
+        assert unfollowed.status_code == 302
+        assert unfollowed.headers["location"] == "/cb?token=REDACTED"
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "http://[broken",
+            "https://user:pw@example.com/",  # pragma: allowlist secret
+        ],
+    )
+    def test_hostile_location_header_rejected(self, location: str) -> None:
+        client, _ = _make_client(
+            _transport(lambda req: httpx.Response(302, headers={"location": location}))
+        )
+        with client, pytest.raises(HttpClientError):
+            client.get("https://example.com/")
