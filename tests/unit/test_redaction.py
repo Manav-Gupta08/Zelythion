@@ -224,7 +224,7 @@ def test_private_keys_in_urls(space: str, name: str) -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ('{"password": "hunter2-x"}', '{"password": "[REDACTED]"}'),
+        ('{"password": "hunter2-x"}', '{"password": "[REDACTED]"}'),  # pragma: allowlist secret
         ('{\\"password\\":\\"hunter2-x"}', '{\\"password\\":\\"[REDACTED]"}'),
         ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [REDACTED]"),
         ("Basic authentication is required", "Basic authentication is required"),
