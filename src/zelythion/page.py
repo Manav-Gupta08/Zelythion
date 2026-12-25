@@ -92,9 +92,11 @@ class HtmlPage:
         if len(base_href) > _MAX_BASE_CHARS:
             return page_url
         try:
-            return urllib.parse.urljoin(page_url, base_href)
+            base_url = urllib.parse.urljoin(page_url, base_href)
         except ValueError:
             return page_url
+        # Browsers ignore others, such as "data:".
+        return base_url if base_url.lower().startswith(("http://", "https://")) else page_url
 
     def merged_with(self, rendered: HtmlPage) -> HtmlPage:
         """

@@ -9,6 +9,11 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Relative links of pages whose `<base>` is not an HTTP address, such as `data:`, were not followed.
+  Browsers ignore such a `<base>`.
+
 ---
 
 ## [0.7.0] — 2026-12-25
