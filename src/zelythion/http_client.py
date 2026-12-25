@@ -99,6 +99,7 @@ class HttpResponse:
     - with_authorization tells whether the request had an Authorization header.
     - redirect_chain lists the URLs that redirected here, oldest first.
     - rendered_url is where the page's own scripts led, if it was rendered.
+    - is_script tells that a page loads this as a script, whatever its Content-Type is.
     """
 
     url: str
@@ -112,6 +113,7 @@ class HttpResponse:
     elapsed_ms: float = 0.0
     tls: TlsInfo | None = None
     rendered_url: str | None = None
+    is_script: bool = False
 
     @cached_property
     def text(self) -> str:

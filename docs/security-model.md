@@ -195,8 +195,8 @@ recognise every secret, so treat reports as confidential.
 
 ## 12. Scan Profiles
 
-- **Passive (default)**: sends only `GET` requests to URLs that the site links to, plus
-  one request to port 80 for HTTPS targets. With `--render`, it also requests what the
+- **Passive (default)**: sends only `GET` requests to URLs that the site links to and to
+  its own script files, plus one request to port 80 for HTTPS targets. With `--render`, it also requests what the
   scripts of pages ask for. It submits no forms and sends no payloads.
 - **Active**: reserved for future checks. No active checks exist yet, so this profile
   currently does the same as the passive one, and says so in the report.

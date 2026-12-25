@@ -12,7 +12,9 @@ import asyncio
 import gc
 import json
 import os
+import random
 import socket
+import string
 import threading
 import time
 from pathlib import Path
@@ -122,7 +124,38 @@ class TestSinglePageApplications:
         site = self._site()
         result = _scan(site, render=False)
         assert result.stats.pages_discovered == 1
-        assert site.paths == ["/"]
+        assert site.paths == ["/", "/app.js"]  # Searched for secrets, but not run.
+
+    def test_secrets_in_scripts_that_scripts_load(self) -> None:
+        token = "npm_" + "".join(random.Random(5).choices(string.ascii_letters, k=36))
+        site = _Site(
+            {
+                "/": '<script type="module" src="/app.js"></script>',
+                "/app.js": 'import("/chunk.js"); import("https://cdn.example/lib.js")',
+                "/chunk.js": f"window.token = '{token}'",
+            }
+        )
+        result = _scan(site)
+        findings = [finding for finding in result.findings if finding.check_id == "SEC-001"]
+        assert [finding.affected_url for finding in findings] == [f"{TARGET}chunk.js"]
+        assert sorted(site.paths) == ["/", "/app.js", "/chunk.js"]
+        assert any(
+            text.startswith("1 script file(s)") and "outside the scan scope" in text
+            for text in result.coverage_limitations
+        )
+
+    def test_script_that_was_still_loading_is_requested_once(self) -> None:
+        class SlowSite(_Site):
+            def __call__(self, request: httpx.Request) -> httpx.Response:
+                response = super().__call__(request)
+                if request.url.path == "/slow.js":
+                    time.sleep(2.5)
+                return response
+
+        site = SlowSite({"/": '<script async src="/slow.js"></script>', "/slow.js": "1"})
+        result = _scan(site, timeout=1)
+        assert site.paths == ["/", "/slow.js"]
+        assert result.searched_scripts == [f"{TARGET}slow.js"]
 
     def test_pages_and_shared_scripts_are_fetched_once(self) -> None:
         site = self._site()

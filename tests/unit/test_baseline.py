@@ -154,6 +154,11 @@ class TestGone:
         # Fixed on one page, new on another.
         assert self._gone(tmp_path, _result(_finding(A)), new) == expected
 
+    def test_script_was_only_checked_for_secrets(self, tmp_path: Path) -> None:
+        old = _result(_finding(A, check_id="SEC-001", component="key"), _finding(A))
+        new = _result(searched_scripts=[A])
+        assert self._gone(tmp_path, old, new) == ([("key", [A])], 1)
+
     def test_one_entry_per_problem_with_its_worst_severity(self, tmp_path: Path) -> None:
         old = _result(_finding(A, severity=Severity.low), _finding(A, B, observed="y"))
         comparison = _compare(tmp_path, old, _result(checked_urls=[A, B])).baseline

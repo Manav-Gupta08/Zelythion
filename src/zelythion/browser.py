@@ -92,6 +92,7 @@ _POLL_SECONDS = 0.05
 
 _MAX_REQUESTS_PER_PAGE = 100
 _MAX_LINKS_PER_PAGE = 5_000
+_MAX_SCRIPT_URLS = 20_000
 _MAX_CACHED_SCRIPT_BYTES = 50 * 1024 * 1024
 
 # Extra seconds for reading a page once its loading time is up, and for closing it.
@@ -161,6 +162,7 @@ class BrowserRenderer:
         self._blocked: set[tuple[str, str]] = set()
         self._unfinished: set[str] = set()
         self._scripts: dict[str, asyncio.Task[HttpResponse | None]] = {}
+        self._script_urls: dict[str, None] = {}  # Of all scripts, also those not kept.
         self._script_bytes = 0
 
         # As many as the client sends at once, so that the requests of a page wait here,
@@ -211,6 +213,35 @@ class BrowserRenderer:
     def unfinished_pages(self) -> int:
         """Number of pages that were still loading when their time was up."""
         return len(self._unfinished)
+
+    @property
+    def script_urls(self) -> list[str]:
+        """URLs of the scripts that pages asked for."""
+        return list(self._script_urls)
+
+    def take_scripts(self) -> dict[str, HttpResponse]:
+        """
+        Return the scripts that are in memory, by the URL that pages asked for.
+
+        They are not kept, so pages that are rendered later request them again. Waits for
+        those that were still loading when the time of their page was up.
+        """
+
+        async def collect() -> dict[str, HttpResponse]:
+            while not all(task.done() for task in self._scripts.values()):
+                if self._should_stop():
+                    break
+                await asyncio.sleep(_POLL_SECONDS)
+            finished = {
+                url: task.result()
+                for url, task in self._scripts.items()
+                if task.done() and not task.cancelled() and task.exception() is None
+            }
+            self._scripts.clear()
+            self._script_bytes = 0
+            return {url: script for url, script in finished.items() if script is not None}
+
+        return self._run(collect())
 
     def render(self, responses: Sequence[HttpResponse]) -> dict[str, RenderError]:
         """
@@ -446,6 +477,9 @@ class BrowserRenderer:
         if task is None:
             task = asyncio.create_task(self._fetch_script(request.url, headers))
             self._scripts[request.url] = task
+            if len(self._script_urls) < _MAX_SCRIPT_URLS:
+                # One character more than allowed, so that it still counts as too long.
+                self._script_urls[request.url[: MAX_URL_LENGTH + 1]] = None
         return await asyncio.shield(task)
 
     async def _fetch_script(self, url: str, headers: dict[str, str]) -> HttpResponse | None:

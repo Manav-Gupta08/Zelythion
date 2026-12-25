@@ -46,6 +46,9 @@ _COMPARED_BY_VALUE = frozenset({"DSC-002", "DSC-004", "HDR-008"})
 # These describe the whole site if it has no HTTPS, although they are observed page by page.
 _SITE_WIDE = frozenset({"TLS-001", "TLS-002"})
 
+# These also run on script files, on which the other checks see nothing.
+_RUN_ON_SCRIPTS = frozenset({"SEC-001"})
+
 _Problem = tuple[str, str | None, str | None]
 
 
@@ -152,6 +155,10 @@ class Baseline(BaseModel):
             and result.rendered >= self.rendered
         )
         checked = {redact_url_query_params(url) for url in result.checked_urls if comparable}
+        scripts = {redact_url_query_params(url) for url in result.searched_scripts if comparable}
+
+        def was_checked(old: _ReportedFinding, url: str) -> bool:
+            return url in checked or (old.check_id in _RUN_ON_SCRIPTS and url in scripts)
 
         missing: dict[_Problem, tuple[_ReportedFinding, dict[str, None]]] = {}
         for old in sorted(self.findings, key=lambda old: old.severity.rank):
@@ -170,9 +177,11 @@ class Baseline(BaseModel):
                 affected_component=old.affected_component,
             )
             for old, urls in missing.values()
-            if (gone := [url for url in urls if url in checked])
+            if (gone := [url for url in urls if was_checked(old, url)])
         ]
-        unchecked = sum(any(u not in checked for u in urls) for _, urls in missing.values())
+        unchecked = sum(
+            any(not was_checked(old, url) for url in urls) for old, urls in missing.values()
+        )
         return resolved, unchecked
 
     def _caveats(self, result: ScanResult) -> Iterator[str]:

@@ -61,15 +61,16 @@ depends on session state not available to a passive scanner.
 | DSC-001 | Directory listing exposed | Passive | Probable | CWE-548, CWE-200 | ✅ |
 | DSC-002 | Verbose error page / stack trace | Passive | Probable | CWE-209, CWE-200 | ✅ |
 | DSC-003 | X-Powered-By / technology disclosure headers | Passive | Confirmed | CWE-200, CWE-16 | ✅ |
-| SEC-001 | Private key or access token exposed in a page | Passive | Probable | CWE-200, CWE-798 | ✅ |
+| SEC-001 | Private key or access token exposed in a page or script file | Passive | Probable | CWE-200, CWE-798 | ✅ |
 | CCH-001 | Session cookie in a response that shared caches may store | Passive | Probable | CWE-524 | ✅ |
 
 HDR-008 does not report `'unsafe-eval'`, or allowed hosts that also serve scripts of others, such
 as public CDNs.
 
 SEC-001 finds private keys, and secrets of AWS, GitHub, GitLab, Slack, Stripe, SendGrid, npm, Shopify,
-and OpenAI, by their format. It searches responses with any status, but not the script
-files that pages load, or what scripts add to a page.
+and OpenAI, by their format. It searches responses with any status, and the script files that pages
+load from the scanned host. Script files on other hosts are not searched, nor is what scripts add
+to a page. Files that only scripts load are found with `--render`.
 
 CCH-001 reads what `Cache-Control` allows. Whether a cache in front of the site really stores the
 response is not tested. A session cookie that only new visitors get is seen on the first page that

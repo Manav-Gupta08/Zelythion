@@ -9,6 +9,13 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `SEC-001` also searches the script files that pages load from the scanned host, up to the first
+  5 million characters. They are loaded after the pages, within the same limits, so scans send more
+  requests and take longer. `--exclude "*.js"` leaves out those that end in `.js`, but `--render`
+  then cannot run them either. Reports state how many files were not searched, and why.
+
 ### Fixed
 
 - Relative links of pages whose `<base>` is not an HTTP address, such as `data:`, were not followed.

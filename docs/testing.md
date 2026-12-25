@@ -38,6 +38,7 @@ tests/
 │   ├── test_libraries.py           # Vulnerable JavaScript libraries
 │   ├── test_cors.py                # Cross-origin access
 │   ├── test_caching.py             # Session cookies in shared caches
+│   ├── test_scripts.py             # Search of script files, and its limits
 │   ├── test_secrets.py             # Exposed secrets, and that reports leave them out
 │   ├── test_tls_checks.py          # Transport and certificate checks
 │   ├── test_disclosure_checks.py   # Disclosure, mixed content, and integrity checks

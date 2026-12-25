@@ -60,6 +60,13 @@ discovered link, for every redirect, and for every resolved IP address.
   order, so that two scans of the same site produce the same report.
 - Follows links only. Forms are never submitted.
 
+### scripts.py
+- `ScriptLoader`: collects the script files that pages use, and loads those within the scan
+  scope once all pages are done. Files that the browser has loaded are not requested again, except after a server error,
+  or if they were dropped from memory because all scripts together exceed 50 MB.
+- Only checks with `runs_on_scripts` run on them.
+- Counts the files that were left out, which the report lists as limitations.
+
 ### http_client.py
 - `BoundedHttpClient`: rate limit, request budget, timeouts, response size cap, and
   redirect handling.

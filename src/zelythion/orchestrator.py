@@ -7,7 +7,8 @@ The orchestrator coordinates the full scan lifecycle:
   3. Crawls all reachable pages within scope.
   4. Runs all enabled checks against each page response.
   5. For HTTPS targets, checks how the same host answers over plain HTTP.
-  6. Aggregates findings into a ScanResult.
+  6. Loads the script files of the site for the checks that search them.
+  7. Aggregates findings into a ScanResult.
 
 Design decisions:
 - An exception inside a check is recorded as a scan error, not a crash.
@@ -31,12 +32,15 @@ from zelythion import __version__
 from zelythion.auth import is_login_url
 from zelythion.browser import BrowserRenderer
 from zelythion.checks import ALL_CHECKS, BaseCheck
+from zelythion.checks.secrets import SCRIPT_SEARCH_WINDOW
 from zelythion.config import ScanConfig, ScanProfile
 from zelythion.crawler import CrawlIterator, CrawlSummary, PassiveCrawler
 from zelythion.errors import RenderError, ScopeError, ZelythionError
 from zelythion.http_client import BoundedHttpClient, HttpResponse
 from zelythion.models import Finding, ScanResult, ScanStats
 from zelythion.scope import ScopeValidator, effective_port
+from zelythion.scripts import ScriptLoader
+from zelythion.utils import redact_url_query_params
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +89,9 @@ class ScanOrchestrator:
 
         self._findings = _FindingCollector()
         self._checked_urls: dict[str, None] = {}
+        self._searched_scripts: dict[str, None] = {}
+        self._scripts: ScriptLoader | None = None
+        self._cut_scripts: set[str] = set()  # Too large to be searched to their end.
         self._failed_urls: set[str] = set()
         self._errors: list[str] = []
         self._checks_executed = 0
@@ -127,6 +134,8 @@ class ScanOrchestrator:
             self._errors.append(f"Target validation failed: {exc}")
         else:
             with BoundedHttpClient(self._config, scope, self._transport) as client:
+                if any(check.runs_on_scripts for check in self._checks):
+                    self._scripts = ScriptLoader(client, scope, validator)
                 try:
                     with self._open_renderer(client, out_of_time) as renderer:
                         crawler = PassiveCrawler(
@@ -161,7 +170,9 @@ class ScanOrchestrator:
             errors=self._errors,
             coverage_limitations=self._limitations(summary, renderer),
             checked_urls=[url for url in self._checked_urls if url not in self._failed_urls],
-            urls_not_visited=summary.urls_skipped_budget,
+            searched_scripts=self._completely_searched_scripts(),
+            urls_not_visited=summary.urls_skipped_budget
+            + (self._scripts.remaining_count if self._scripts else 0),
             stats=ScanStats(
                 total_requests=request_count,
                 pages_discovered=summary.pages_crawled,
@@ -192,17 +203,26 @@ class ScanOrchestrator:
         out_of_time: Callable[[], bool],
     ) -> None:
         """Run the checks on every page, then the checks of the site as a whole."""
-        for page in pages:
-            if self._config.auth_headers and _asks_for_login(page.response):
-                self._login_prompts += 1
-                self._login_failed = self._login_failed or page.depth == 0
-            self._run_checks(page.response, self._checks)
-            self._mark_checked(page.response)
-            if out_of_time():
-                break
+        try:
+            for page in pages:
+                if self._scripts:
+                    self._scripts.add_page(page.response)
+                if self._needs_login(page.response):
+                    self._login_prompts += 1
+                    self._login_failed = self._login_failed or page.depth == 0
+                self._run_checks(page.response, self._checks)
+                self._mark_checked(page.response)
+                if page.response.is_script:
+                    self._record_script(page.response)
+                if out_of_time():
+                    break
+        finally:
+            if self._scripts and renderer:
+                self._scripts.add(renderer.script_urls)
         if not self._timed_out:
-            self._check_login(client, renderer, target)
+            self._check_login(client, renderer, target, self._login_prompts, "page(s)")
             self._probe_plain_http(client, target)
+            self._search_scripts(client, renderer, target, out_of_time)
 
     def _run_checks(self, response: HttpResponse, checks: Sequence[BaseCheck]) -> None:
         for check in checks:
@@ -218,15 +238,20 @@ class ScanOrchestrator:
                 self._findings.add(finding)
 
     def _check_login(
-        self, client: BoundedHttpClient, renderer: BrowserRenderer | None, target: str
+        self,
+        client: BoundedHttpClient,
+        renderer: BrowserRenderer | None,
+        target: str,
+        prompts: int,
+        kind: str,
     ) -> None:
         """
-        Report pages that asked for a login although credentials were supplied.
+        Report pages or script files that asked for a login although credentials were supplied.
 
         Some pages may simply be off limits for the account. If the start page now
         asks for a login as well, the session has ended.
         """
-        if not self._login_prompts:
+        if not prompts:
             return
         if not self._login_failed:
             try:
@@ -240,7 +265,7 @@ class ScanOrchestrator:
         self._errors.append(
             "The target did not accept the supplied login, or ended the session during the scan."
             if self._login_failed
-            else f"{self._login_prompts} page(s) asked for a login. The supplied login may not "
+            else f"{prompts} {kind} asked for a login. The supplied login may not "
             "have access to them."
         )
 
@@ -266,18 +291,64 @@ class ScanOrchestrator:
         self._run_checks(response, checks)
         self._mark_checked(response)
 
+    def _search_scripts(
+        self,
+        client: BoundedHttpClient,
+        renderer: BrowserRenderer | None,
+        target: str,
+        out_of_time: Callable[[], bool],
+    ) -> None:
+        """Run the checks for scripts on the site's own script files."""
+        if not self._scripts:
+            return
+        loaded = renderer.take_scripts() if renderer else {}
+        checks = [check for check in self._checks if check.runs_on_scripts]
+        login_prompts = 0
+        for script in self._scripts.load(out_of_time, loaded):
+            script.is_script = True
+            self._run_checks(script, checks)
+            self._record_script(script)
+            login_prompts += self._needs_login(script)
+        if not self._login_failed:
+            self._check_login(client, renderer, target, login_prompts, "script file(s)")
+
+    def _record_script(self, script: HttpResponse) -> None:
+        """Remember whether the search of a script file could have found its secrets."""
+        urls = [*script.redirect_chain, script.url]
+        if self._scripts and (self._needs_login(script) or not _shows_problems(script)):
+            self._scripts.failed.add(urls[0])
+        elif len(script.text) > SCRIPT_SEARCH_WINDOW:
+            self._cut_scripts.add(urls[0])
+        else:
+            self._searched_scripts.update(dict.fromkeys(urls))
+
+    def _needs_login(self, response: HttpResponse) -> bool:
+        return bool(self._config.auth_headers) and _asks_for_login(response)
+
+    def _completely_searched_scripts(self) -> list[str]:
+        """
+        Return the URLs of scripts whose secrets, if they had any, were found.
+
+        Reports redact URLs. Those that look the same as one that was not searched are
+        left out, because a comparison could not tell them apart.
+        """
+        if not self._scripts:
+            return []
+        missed = {*self._scripts.remaining, *self._scripts.failed, *self._cut_scripts}
+        redacted = {redact_url_query_params(url) for url in missed}
+        return [
+            url for url in self._searched_scripts if redact_url_query_params(url) not in redacted
+        ]
+
     def _page_failed(self, url: str, error: ZelythionError) -> None:
         self._failed_urls.add(url)
+        if self._scripts:
+            self._scripts.add_failed_page(url)
         self._errors.append(str(error))
 
     def _mark_checked(self, response: HttpResponse) -> None:
-        """
-        Record the URLs whose problems would have come up in this scan.
-
-        A page that is gone has no problems. One that answers with an error, or that is
-        refused, may still have them.
-        """
-        if response.status_code < 400 or response.status_code in (404, 410):
+        """Record the URLs whose problems would have come up in this scan."""
+        if _shows_problems(response):
             self._checked_urls.update(dict.fromkeys([*response.redirect_chain, response.url]))
 
     def _limitations(self, summary: CrawlSummary, renderer: BrowserRenderer | None) -> list[str]:
@@ -305,6 +376,8 @@ class ScanOrchestrator:
             limitations.append(
                 f"{summary.urls_excluded} link(s) were not followed because they {reason}."
             )
+        if self._scripts:
+            limitations.extend(_script_limitations(self._scripts, len(self._cut_scripts)))
         if self._config.profile == ScanProfile.active:
             limitations.append(_ACTIVE_PROFILE_LIMITATION)
         if summary.urls_skipped_budget:
@@ -318,6 +391,38 @@ class ScanOrchestrator:
                 f"{summary.urls_skipped_budget} discovered URL(s) were not scanned."
             )
         return limitations
+
+
+def _script_limitations(scripts: ScriptLoader, cut: int) -> list[str]:
+    reasons = (
+        (scripts.remaining_count, "because the scan reached a limit or was stopped"),
+        (len(scripts.failed), "because they could not be loaded"),
+        (len(scripts.excluded), "because they are excluded from the scan"),
+        (
+            len(scripts.outside_scope),
+            "because they are outside the scan scope, such as on other hosts",
+        ),
+    )
+    limitations = [
+        f"{count} script file(s) were not searched for secrets, {reason}."
+        for count, reason in reasons
+        if count
+    ]
+    if cut:
+        limitations.append(
+            f"{cut} script file(s) were too large to be searched for secrets to their end."
+        )
+    return limitations
+
+
+def _shows_problems(response: HttpResponse) -> bool:
+    """
+    Return True if the problems of a URL, if it had any, would be in this response.
+
+    A page that is gone has no problems. One that answers with an error, or that is
+    refused, may still have them.
+    """
+    return response.status_code < 400 or response.status_code in (404, 410)
 
 
 def _asks_for_login(response: HttpResponse) -> bool:

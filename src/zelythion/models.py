@@ -493,6 +493,10 @@ class ScanResult(BaseModel):
         default_factory=list,
         description="URLs whose problems, if they had any, would be among the findings.",
     )
+    searched_scripts: list[SafeUrl] = Field(
+        default_factory=list,
+        description="URLs of script files, on which only the checks for scripts were run.",
+    )
     urls_not_visited: int = Field(
         default=0, description="Number of URLs that were found but exceeded a limit of the scan."
     )

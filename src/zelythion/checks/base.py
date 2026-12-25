@@ -58,6 +58,9 @@ class BaseCheck(ABC):
     #: Whether the check also runs on the plain HTTP front page of HTTPS sites.
     runs_on_http_probe: bool = False
 
+    #: Whether the check also runs on the site's script files. All others see pages only.
+    runs_on_scripts: bool = False
+
     @abstractmethod
     def run(self, response: HttpResponse) -> list[Finding]:
         """Inspect a response and return findings, or an empty list."""

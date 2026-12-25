@@ -81,6 +81,25 @@ def test_found_but_not_repeated(kind: str, prefix: str, value: str) -> None:
     assert value[-20:] not in finding.model_dump_json()
 
 
+@pytest.mark.parametrize(
+    "secret",
+    [
+        *(f"gh{letter}_{_random(36)}" for letter in "opsur"),
+        *(
+            f"gl{name}-{_random(20)}"
+            for name in "pat dt rt ptt cbt oas ft agent soat imt ffct".split()
+        ),
+        *(f"xox{letter}-123456789012-{_random(24)}" for letter in "abeprs"),
+        *(f"{letter}k_live_{_random(24)}" for letter in "rs"),
+        *(f"shp{name}_{_random(32, '0123456789abcdefABCDEF')}" for name in "at ca pa ss".split()),
+        *(f"sk-{name}-{_random(48)}" for name in ("proj", "svcacct", "admin")),
+        *(f"{name}={_random(40)}" for name in ("SECRET_ACCESS_KEY", "SecretAccessKey")),
+    ],
+)
+def test_every_variant_of_a_format_is_found(secret: str) -> None:
+    assert len(_check(secret, "application/x-javascript")) == 1
+
+
 @pytest.mark.parametrize(("kind", "prefix", "value"), SECRETS)
 def test_removed_from_all_evidence(kind: str, prefix: str, value: str) -> None:
     text = redact_text(f"before '{prefix}{value}' after")

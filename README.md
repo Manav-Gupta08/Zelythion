@@ -54,6 +54,7 @@ matters, and how to fix it.
   - Breadth-first link discovery with configurable depth and page limits.
   - Concurrent requests with results in a stable order.
   - Never submits forms.
+  - Loads the site's own script files after the pages and searches them for secrets. `--exclude "*.js"` leaves out files that end in `.js`, but `--render` then cannot run them either.
 
 - **Scanning Behind a Login**:
   - Uses the session cookie or token of an account that you are logged in with. The scanner never submits login forms.
@@ -101,7 +102,7 @@ matters, and how to fix it.
   - **Cross-Origin Access (OWASP A01:2025)**:
     - `COR-001`: CORS headers that let untrusted origins read logged-in data
   - **Exposed Secrets (OWASP A02:2025)**:
-    - `SEC-001`: Private key or access token of a well-known service in a page. Reports never contain the secret.
+    - `SEC-001`: Private key or access token of a well-known service in a page, or in a script file of the site. Reports never contain the secret.
   - **Caching (OWASP A02:2025)**:
     - `CCH-001`: Session cookie in a response that shared caches may store
 
@@ -296,6 +297,7 @@ src/zelythion/
 ├── config.py             # Validated scan configuration and limits
 ├── orchestrator.py       # Runs a scan: crawl -> checks -> ScanResult
 ├── crawler.py            # Same-host breadth-first crawler
+├── scripts.py            # Loads the script files that pages use
 ├── http_client.py        # Bounded HTTP client (limits, redirects, redaction)
 ├── transport.py          # Address validation and pinning at connection time
 ├── auth.py               # Login headers: where they are sent, and removing them from output
