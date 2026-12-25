@@ -9,7 +9,7 @@ License: MIT
 Author: Manav Gupta <manavgupta0808@gmail.com>
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 __author__ = "Manav Gupta"
 __email__ = "manavgupta0808@gmail.com"
 __license__ = "MIT"
