@@ -5,11 +5,12 @@ Unit tests for the redaction utilities and the models that apply them.
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 
 from zelythion import __version__
-from zelythion.checks.disclosure import VerboseErrorDisclosureCheck
+from zelythion.checks.disclosure import DirectoryListingCheck, VerboseErrorDisclosureCheck
 from zelythion.cli import _redact_log_record
 from zelythion.http_client import HttpResponse
 from zelythion.models import (
@@ -172,3 +173,62 @@ def test_verbose_log() -> None:
     record = logging.LogRecord("zelythion", 10, "", 0, "Got %s", (f"/x/{token}",), None)
     assert _redact_log_record(record)
     assert record.getMessage() == "Got /x/[REDACTED]"
+
+
+def test_verbose_log_with_traceback() -> None:
+    try:
+        raise ValueError(TOKEN)
+    except ValueError:
+        error = sys.exc_info()
+    record = logging.LogRecord("zelythion", 40, "", 0, "Failed", (), error)
+    assert _redact_log_record(record)
+    text = logging.Formatter().format(record)
+    assert "ValueError: [REDACTED]" in text
+    assert TOKEN not in text
+
+
+TOKEN = "ghp_" + "aB3dE6gH9k" * 3 + "mN2pQ5"
+
+
+@pytest.mark.parametrize("character", ["\x00", "\x07", "\x7f", "\x85"])
+def test_control_characters_do_not_hide_secrets(character: str) -> None:
+    assert redact_text(f"a {TOKEN[:20]}{character}{TOKEN[20:]} b") == "a [REDACTED] b"
+
+
+def test_long_secrets_do_not_move_a_cut_token_into_view() -> None:
+    for length in range(900, 1100):
+        text = f"https://a.example/?token={'x' * 850} {'b' * (length - 880)}/{TOKEN}/c"
+        assert TOKEN[:12] not in safe_excerpt(text, 500)
+    for length in range(63_950, 64_010):
+        assert TOKEN[:12] not in safe_excerpt(f"?token={'x' * length}&a={TOKEN} b", 500)
+
+
+def test_tokens_in_directory_listings() -> None:
+    for length in range(120, 210):
+        body = f"<title>Index of /{'a' * length}/{TOKEN}/</title>"
+        response = HttpResponse(
+            "https://example.com/", 200, {"content-type": "text/html"}, body.encode()
+        )
+        (finding,) = DirectoryListingCheck().run(response)
+        assert TOKEN[:12] not in finding.model_dump_json()
+
+
+@pytest.mark.parametrize("space", [" ", "+", "%20"])
+@pytest.mark.parametrize("name", ["PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+def test_private_keys_in_urls(space: str, name: str) -> None:
+    marker = name.replace(" ", space)
+    text = f"/a/-----BEGIN{space}{marker}-----%0AabcDEF%2F123%0A-----END{space}{marker}-----/b"
+    assert redact_text(text) == "/a/[REDACTED]/b"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"password": "hunter2-x"}', '{"password": "[REDACTED]"}'),
+        ('{\\"password\\":\\"hunter2-x"}', '{\\"password\\":\\"[REDACTED]"}'),
+        ("Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [REDACTED]"),
+        ("Basic authentication is required", "Basic authentication is required"),
+    ],
+)
+def test_other_credentials(text: str, expected: str) -> None:
+    assert redact_text(text) == expected

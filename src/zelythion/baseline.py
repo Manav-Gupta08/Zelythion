@@ -36,7 +36,7 @@ from zelythion.models import (
     Severity,
 )
 from zelythion.scope import DEFAULT_PORTS, effective_port
-from zelythion.utils import redact_url_query_params
+from zelythion.utils import display_url, redact_url_query_params
 
 _SUPPORTED_SCHEMA = "1."
 
@@ -93,7 +93,7 @@ class Baseline(BaseModel):
                 f"{path} has the unsupported schema version {baseline.schema_version}."
             )
         if _site(baseline.target) != _site(target):
-            raise ValueError(f"{path} is a report of another site: {baseline.target}")
+            raise ValueError(f"{path} is a report of another site: {display_url(baseline.target)}")
         return baseline
 
     def compare(self, result: ScanResult) -> ScanResult:

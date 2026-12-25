@@ -42,16 +42,17 @@ from zelythion.models import Confidence, DetectionMethod, Finding, Severity
 # appear early, and the limit bounds the time spent on hostile pages.
 _SEARCH_WINDOW = 200_000
 
-# Patterns indicative of a web server directory listing.
+# Patterns indicative of a web server directory listing. They match whole titles, since a
+# token that is cut in half would not be recognised and removed.
 _DIR_LISTING_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Apache, nginx, lighttpd, and http-server
-    re.compile(r"<(?:title|h1)>Index of /[^<]{0,200}", re.IGNORECASE),
+    re.compile(r"<(?:title|h1)>Index of /[^<]*+(?=<)", re.IGNORECASE),
     # Python and Tomcat
-    re.compile(r"<title>Directory listing for \[?/[^<]{0,200}", re.IGNORECASE),
+    re.compile(r"<title>Directory listing for \[?/[^<]*+(?=<)", re.IGNORECASE),
     # Jetty
-    re.compile(r"<title>Directory: /[^<]{0,200}", re.IGNORECASE),
+    re.compile(r"<title>Directory: /[^<]*+(?=<)", re.IGNORECASE),
     # Express
-    re.compile(r"<title>listing directory /[^<]{0,200}", re.IGNORECASE),
+    re.compile(r"<title>listing directory /[^<]*+(?=<)", re.IGNORECASE),
     # IIS, whose root has no parent link
     re.compile(r"<h1>[^<]{1,200} - /[^<]{0,200}</h1><hr>\s{0,10}<pre>", re.IGNORECASE),
     re.compile(r"\[To Parent Directory\]</a>", re.IGNORECASE),

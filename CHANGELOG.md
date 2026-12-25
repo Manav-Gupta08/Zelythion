@@ -17,9 +17,12 @@ Zelythion uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Secrets in the path of a URL were not removed from the log of `--verbose`.
-- A token that was cut off in the evidence of `DSC-002`, or in an error message about a long URL,
-  was no longer recognised and removed. Long evidence of `DSC-002` can count as new once with
-  `--baseline`, because it is no longer cut off.
+- A token that was cut off in evidence, or in an error message about a long URL, was no longer
+  recognised and removed. Long evidence of `DSC-002` can count as new once with `--baseline`,
+  because it is no longer cut off.
+- A token with a control character inside was put back together in reports instead of removed.
+- Private keys in URLs, PGP keys, passwords in JSON, and `Basic` credentials are removed too, and
+  tokens in the target when a scan starts.
 
 ---
 

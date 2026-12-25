@@ -119,7 +119,8 @@ SECRET_FORMATS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     for kind, pattern in (
         (
             "private key",
-            r"-----BEGIN (?:[A-Z]{2,10} )?PRIVATE KEY-----(?:\s|\\{1,4}[rn]|<br ?/?>|[\"'+]){1,40}"
+            r"-----BEGIN (?:[A-Z]{2,10} )?PRIVATE KEY(?: BLOCK)?-----"
+            r"(?:\s|\\{1,4}[rn]|<br ?/?>|[\"'+]){1,40}"
             rf"(?P<secret>(?:[A-Za-z0-9+=]|{_SLASH}){{40}}"
             r"(?:[A-Za-z0-9+/=\s\\]|<br ?/?>|[\"']\s{0,20}\+\s{0,20}[\"']){0,8000})",
         ),
@@ -163,28 +164,35 @@ SECRET_FORMATS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     )
 )
 
-# Up to the end marker or the end of the text, whatever is in between.
-_PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)",
-    re.DOTALL,
-)
+# Up to the end marker or the end of the text, whatever is in between. In URLs, the spaces of
+# the markers are encoded.
+_KEY_NAME = r"[A-Z0-9 +%]{0,60}PRIVATE(?: |\+|%20)KEY(?:(?: |\+|%20)BLOCK)?-----"
+_PRIVATE_KEY_RE = re.compile(rf"-----BEGIN{_KEY_NAME}.*?(?:-----END{_KEY_NAME}|\Z)", re.DOTALL)
 
 # Patterns that match common secret-like values, with their replacements. Key
 # names are kept so that a reader can still tell what was redacted.
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"(Authorization[\"']?\s*[=:]\s*[\"']?Basic\s+)[\w+/=-]+", re.IGNORECASE),
+        rf"\1{REDACTED_MARKER}",
+    ),
     (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), f"Bearer {REDACTED_MARKER}"),
     (re.compile(r"\beyJ[\w-]{1,4000}\.[\w-]+(?:\.[\w-]*)?"), REDACTED_MARKER),
     (re.compile(r"\b(?:AKIA|ASIA|AROA)[A-Z0-9]{16}\b"), REDACTED_MARKER),
     (
         re.compile(
-            r"(password|passwd|secret|token|api[_\-]?key)(\s*[=:]\s*)(?!\[?REDACTED)"
-            r"[\"']?[^\s\"'&<>;]{6,}[\"']?",
+            r"(password|passwd|secret|token|api[_\-]?key)(\\{0,3}[\"']?\s*[=:]\s*)(?!\[?REDACTED)"
+            r"(\\{0,3}[\"']?)[^\s\"'&<>;]{6,}",
             re.IGNORECASE,
         ),
-        rf"\1\2{REDACTED_MARKER}",
+        rf"\1\2\3{REDACTED_MARKER}",
     ),
     (_URL_USERINFO_RE, rf"\1{REDACTED_MARKER}@"),
 )
+
+# Bounds the time that a hostile text can take, and more than any secret in it has.
+_MAX_REDACTED_CHARS = 64_000
+_LONGEST_SECRET = 8_000
 
 # Control characters except tab, newline, and carriage return. ESC is included:
 # target-controlled text must not be able to drive the operator's terminal.
@@ -237,6 +245,8 @@ def redact_url_query_params(url: str) -> str:
 
 def redact_text(text: str) -> str:
     """Redact secrets in free text and strip non-printable control characters."""
+    # Stripped first, since they could split a secret so that no pattern recognises it.
+    text = _CONTROL_CHARS_RE.sub("", text)
     text = _TEXT_PARAM_RE.sub(_redact_param, text)
     # Whole private keys go first: the format below would remove only their beginning.
     text = _PRIVATE_KEY_RE.sub(REDACTED_MARKER, text)
@@ -244,7 +254,7 @@ def redact_text(text: str) -> str:
         text = secret_format.sub(_redact_secret, text)
     for pattern, replacement in _SECRET_PATTERNS:
         text = pattern.sub(replacement, text)
-    return _CONTROL_CHARS_RE.sub("", text)
+    return text
 
 
 def truncate(text: str, max_length: int) -> str:
@@ -262,10 +272,14 @@ def safe_excerpt(text: str, max_length: int = 2048) -> str:
     """
     Redact text and shorten it to max_length characters for use as evidence.
 
-    Redaction covers a margin beyond max_length before the final cut, because
-    truncating first could leave half a secret that no pattern recognises.
+    The whole text is redacted before the final cut, because truncating first could
+    leave half a secret that no pattern recognises. Only of a very long text the end
+    is left out, together with a secret that could be cut there.
     """
-    return truncate(redact_text(text[: max_length * 2]), max_length)
+    redacted = redact_text(text[:_MAX_REDACTED_CHARS])
+    if len(text) > _MAX_REDACTED_CHARS:
+        redacted = redacted[:-_LONGEST_SECRET]
+    return truncate(redacted, max_length)
 
 
 def redact_set_cookie(header: str) -> str:

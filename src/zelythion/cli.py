@@ -39,7 +39,7 @@ from zelythion.orchestrator import ScanOrchestrator
 from zelythion.reporting import generate_html_report, generate_json_report, generate_sarif_report
 from zelythion.scope import ScopeError, ScopeValidator
 from zelythion.settings import load_settings
-from zelythion.utils import redact_text
+from zelythion.utils import redact_text, redact_url_query_params
 
 app = typer.Typer(
     name="zelythion",
@@ -326,7 +326,8 @@ def scan(
     if not yes:
         _confirm_authorization()
 
-    err_console.print(f"[bold green]Starting scan:[/bold green] {escape(config.target)}")
+    shown_target = redact_text(redact_url_query_params(config.target))
+    err_console.print(f"[bold green]Starting scan:[/bold green] {escape(shown_target)}")
     if verbose:
         _print_settings(config)
     if profile == ScanProfile.active:
@@ -372,6 +373,9 @@ def _fail(message: str) -> NoReturn:
 def _redact_log_record(record: logging.LogRecord) -> bool:
     """Remove secrets from a log message, whatever it quotes."""
     record.msg, record.args = redact_text(record.getMessage()), None
+    if record.exc_info:
+        record.exc_text = redact_text(logging.Formatter().formatException(record.exc_info))
+        record.exc_info = None
     return True
 
 
